@@ -522,7 +522,7 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
             
 
             # Apply formatting
-            is_grand_total = label.lower() == "domestic" or "total replacement" in label.lower()
+            is_grand_total = label.lower() == "domestic" or "total replacement" in label.lower() or "total (repl + export)" in label.lower()
             is_subtotal = "OEM+STU+DEF" in label or "Repl" in label or ("Total" in label and not is_grand_total)
             is_purple = "Total" in label and ("4" in label or "2/3" in label)
 
@@ -1172,7 +1172,7 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
                 zone = str(vals[0]).strip() if vals[0] is not None else ''
 
-                is_total = zone.lower() == 'total'
+                is_total = zone.lower() == 'total' or 'total (repl + export)' in zone.lower()
 
                 is_contribution = zone.lower().startswith('%')
 
@@ -1559,7 +1559,7 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
                     
 
-                    is_grand_total = "Grand Total" in zone_name
+                    is_grand_total = "Grand Total" in zone_name or "Total (Repl + Export)" in zone_name or zone_name.strip().lower() == "total"
 
                     is_target = "rget" in row_type.lower()
 

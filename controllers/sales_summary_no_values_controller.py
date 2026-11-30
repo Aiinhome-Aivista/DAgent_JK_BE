@@ -229,7 +229,8 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
             "FKART",
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND "invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD')
           AND "invoice_date" <= TO_DATE('{curr_to}', 'YYYY-MM-DD')
           AND "invoice_date" < TO_DATE('{boundary_date}', 'YYYY-MM-DD')
@@ -247,7 +248,8 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
             "FKART",
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND "invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD')
           AND "invoice_date" <= TO_DATE('{curr_to}', 'YYYY-MM-DD')
           AND "invoice_date" >= TO_DATE('{boundary_date}', 'YYYY-MM-DD')
@@ -296,6 +298,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm 
             ON zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), ''))
         WHERE (cm."KLABC" IS NULL OR UPPER(TRIM(cm."KLABC")) <> 'X')
+          AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
           AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
     ),
 
@@ -747,7 +750,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
 
     # Grand Total Actual
     results.append({
-        "zone": "Total", "row_type": "Actual",
+        "zone": "Total (Repl + Export)", "row_type": "Actual",
         "val_4w": gt_act_v4w, "val_23w": gt_act_v23w, "val_total": gt_act_vtot,
         "tbb": gt_act_tbb, "tbr": gt_act_tbr, "lcv_b": gt_act_lcv_b, "lcv_r": gt_act_lcv_r,
         "scv_b": gt_act_scv_b, "scv_r": gt_act_scv_r, "car_b": gt_act_car_b, "car_r": gt_act_car_r,
@@ -757,7 +760,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
     })
     # Grand Total Target
     results.append({
-        "zone": "Total", "row_type": "Target",
+        "zone": "Total (Repl + Export)", "row_type": "Target",
         "val_4w": gt_tgt_v4w, "val_23w": gt_tgt_v23w, "val_total": gt_tgt_vtot,
         "tbb": gt_tgt_tbb, "tbr": gt_tgt_tbr, "lcv_b": gt_tgt_lcv_b, "lcv_r": gt_tgt_lcv_r,
         "scv_b": gt_tgt_scv_b, "scv_r": gt_tgt_scv_r, "car_b": gt_tgt_car_b, "car_r": gt_tgt_car_r,
@@ -767,7 +770,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
     })
     # Grand Total Achv %
     results.append({
-        "zone": "Total", "row_type": "Achv %",
+        "zone": "Total (Repl + Export)", "row_type": "Achv %",
         "val_4w": calc_achv(gt_act_v4w, gt_tgt_v4w),
         "val_23w": calc_achv(gt_act_v23w, gt_tgt_v23w),
         "val_total": calc_achv(gt_act_vtot, gt_tgt_vtot),
@@ -1004,9 +1007,9 @@ def get_sales_summary_no_values_controller(get_db_connection):
                 rows = cached_rows
             else:
                 # Standard zones fallback
-                standard_zones = ["East", "North", "Central", "West", "South - I", "South - II", "Nepal", "Total"]
+                standard_zones = ["East", "North", "Central", "West", "South - I", "South - II", "Nepal", "Total (Repl + Export)"]
                 for idx, z_name in enumerate(standard_zones, start=1):
-                    is_tot = (z_name == "Total")
+                    is_tot = (z_name == "Total (Repl + Export)")
                     base_order = 999 if is_tot else idx
                     for r_type_idx, r_type in enumerate(["Actual", "Target", "Achv %"], start=1):
                         rows.append({
