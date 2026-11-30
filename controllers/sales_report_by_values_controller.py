@@ -205,7 +205,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
     BOUNDARY AS (
         SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND COALESCE("indicator_cancel", '') <> 'X'
     ),
     SALES_BASE AS (
@@ -213,6 +214,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "invoice_date",
             COALESCE("ndp_value", 0) AS "invoice_value",
             "distribution_channel",
+            "SPART",
             "dealer_code",
             "SKU",
             "invoice_number",
@@ -221,7 +223,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND (
               ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
@@ -234,6 +237,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "invoice_date",
             COALESCE("ndp_value", 0) AS "invoice_value",
             "distribution_channel",
+            "SPART",
             "dealer_code",
             "SKU",
             "invoice_number",
@@ -242,7 +246,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
         CROSS JOIN BOUNDARY B
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND (
               ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
@@ -296,6 +301,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm 
             ON zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), ''))
         WHERE COALESCE(cm."KLABC", '') <> 'X'
+          AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
           AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
     ),
 
@@ -613,6 +619,12 @@ def save_data_to_table(mysql_conn, session_id: str, year_month: str, selected_da
     try:
         cur = mysql_conn.cursor()
         cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` = %s", (session_id, year_month))
+        # Auto-cleanup: remove older custom date ranges for this session so stale ad-hoc ranges never accumulate
+        if str(year_month).startswith("r_"):
+            try:
+                cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` LIKE 'r_%%' AND `year_month` != %s", (str(session_id).strip(), str(year_month).strip()))
+            except Exception:
+                pass
         insert_sql = f"""
             INSERT INTO `{TABLE_NAME}` (
                 `session_id`, `year_month`, `selected_date`, `zone_name`,
@@ -780,9 +792,11 @@ def get_sales_report_by_values_controller(get_db_connection):
 
         rows = []
         is_fresh = False
-        cached_rows = get_cached_data(mysql_conn, effective_session, year_month)
+        is_date_range = str(year_month).startswith("r_") or period_info.get("mode") == "date_range"
+        should_bypass_cache = force_refresh or (is_date_range and is_hana)
+        cached_rows = get_cached_data(mysql_conn, effective_session, year_month) if not should_bypass_cache else None
 
-        if cached_rows and not force_refresh:
+        if cached_rows and not should_bypass_cache:
             rows = cached_rows
             is_fresh = True
 

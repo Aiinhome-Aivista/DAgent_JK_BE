@@ -258,14 +258,16 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
     BOUNDARY AS (
         SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
-          AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
+          AND COALESCE("indicator_cancel", '') <> 'X'
     ),
     SALES_BASE AS (
         SELECT
             "invoice_date",
             COALESCE(NULLIF("Tyre_Quantity", 0), NULLIF("volume", 0), 0) AS "qty",
             "distribution_channel",
+            "SPART",
             "dealer_code",
             "SKU",
             "invoice_number",
@@ -274,19 +276,21 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND (
               ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
           AND "invoice_date" < B.MIN_CURR_DATE
-          AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
+          AND COALESCE("indicator_cancel", '') <> 'X'
         UNION ALL
         SELECT
             "invoice_date",
             COALESCE(NULLIF("Tyre_Quantity", 0), NULLIF("volume", 0), 0) AS "qty",
             "distribution_channel",
+            "SPART",
             "dealer_code",
             "SKU",
             "invoice_number",
@@ -295,14 +299,15 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
         CROSS JOIN BOUNDARY B
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND (
               ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
           AND "invoice_date" >= B.MIN_CURR_DATE
-          AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
+          AND COALESCE("indicator_cancel", '') <> 'X'
     ),
 
     SALES_FILTERED AS (
@@ -310,6 +315,7 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             s."invoice_date",
             s."qty",
             s."distribution_channel",
+            s."SPART",
             s."dealer_code",
             s."SKU"
         FROM SALES_BASE s
@@ -381,25 +387,26 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         LEFT JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
             ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
         WHERE (cm."KLABC" IS NULL OR UPPER(TRIM(cm."KLABC")) <> 'X')
+          AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
     ),
 
     AGG_SALES AS (
         SELECT
             Category,
             -- Replacement Prior Year Month Actual
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Prev_Act,
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Prev_Act,
             -- Replacement Current Month MTD Total
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Repl_Total,
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Repl_Total,
             -- Replacement Today
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate = TO_DATE('{day_date}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Repl_Today,
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate = TO_DATE('{day_date}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Repl_Today,
             -- Replacement Dealer
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
                      AND (UPPER(TRIM(ch_type)) IN ('DL', 'DEALER') OR UPPER(TRIM(ktokd)) IN ('0001', 'DEALER')) THEN qty ELSE 0 END) AS Repl_Dealer,
             -- Replacement Distributor
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
                      AND (UPPER(TRIM(ch_type)) IN ('DB', 'DISTRIBUTOR') OR UPPER(TRIM(ktokd)) IN ('DISTRIBUTOR') OR UPPER(TRIM(klabc)) = 'DB') THEN qty ELSE 0 END) AS Repl_Dist,
             -- Replacement Fleet
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
+            SUM(CASE WHEN (dist_ch IN ('10', '50') OR dist_ch IN (10, 50)) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD')
                      AND (UPPER(TRIM(ch_type)) IN ('FL', 'FLEET') OR UPPER(TRIM(ktokd)) IN ('FLEET')) THEN qty ELSE 0 END) AS Repl_Fleet,
             -- OEM Actual (Channel 20)
             SUM(CASE WHEN (dist_ch = '20' OR dist_ch = 20) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS OEM_Actual,
@@ -689,6 +696,12 @@ def save_data_to_table(mysql_conn, session_id: str, year_month: str, selected_da
     try:
         cur = mysql_conn.cursor()
         cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` = %s", (session_id, year_month))
+        # Auto-cleanup: remove older custom date ranges for this session so stale ad-hoc ranges never accumulate
+        if str(year_month).startswith("r_"):
+            try:
+                cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` LIKE 'r_%%' AND `year_month` != %s", (str(session_id).strip(), str(year_month).strip()))
+            except Exception:
+                pass
 
         insert_sql = f"""
             INSERT INTO `{TABLE_NAME}` (
@@ -853,9 +866,11 @@ def get_sales_numbers_report_controller(get_db_connection):
 
         rows = []
         is_fresh = False
-        cached_rows = get_cached_data(mysql_conn, effective_session, year_month)
+        is_date_range = str(year_month).startswith("r_") or period_info.get("mode") == "date_range"
+        should_bypass_cache = force_refresh or (is_date_range and is_hana)
+        cached_rows = get_cached_data(mysql_conn, effective_session, year_month) if not should_bypass_cache else None
 
-        if cached_rows and not force_refresh:
+        if cached_rows and not should_bypass_cache:
             rows = cached_rows
             is_fresh = True
 

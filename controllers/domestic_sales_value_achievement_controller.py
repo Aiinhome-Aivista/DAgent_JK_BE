@@ -227,7 +227,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
     (
         SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND COALESCE("indicator_cancel", '') <> 'X'
     ),
 
@@ -237,6 +238,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "invoice_date",
             COALESCE("ndp_value", 0) AS "invoice_value",
             "distribution_channel",
+            "SPART",
             "dealer_code",
             "SKU",
             "invoice_number",
@@ -245,7 +247,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "indicator_cancel"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
-        WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
           AND COALESCE("indicator_cancel", '') <> 'X'
           AND "invoice_date" < B.MIN_CURR_DATE
 
@@ -255,6 +258,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             cs."invoice_date",
             COALESCE(cs."ndp_value", 0) AS "invoice_value",
             cs."distribution_channel",
+            cs."SPART",
             cs."dealer_code",
             cs."SKU",
             cs."invoice_number",
@@ -263,7 +267,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             cs."indicator_cancel"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
         CROSS JOIN BOUNDARY B
-        WHERE (cs."distribution_channel" = '10' OR cs."distribution_channel" = 10)
+        WHERE (cs."distribution_channel" IN ('10', '50') OR cs."distribution_channel" IN (10, 50))
+          AND cs."SPART" IN ('10', '20')
           AND COALESCE(cs."indicator_cancel", '') <> 'X'
           AND cs."invoice_date" >= B.MIN_CURR_DATE
     ),
@@ -274,6 +279,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             S."invoice_date",
             S."invoice_value",
             S."distribution_channel",
+            S."SPART",
             S."dealer_code",
             S."SKU",
             S."invoice_number",
@@ -290,6 +296,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
                 (S."invoice_date" >= D.CURRENT_MONTH_START AND S."invoice_date" < D.CURRENT_MTD_END)
             )
             AND COALESCE(cm."KLABC", '') <> 'X'
+            AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
     ),
 
     CLASSIFIED_SALES AS
@@ -618,6 +625,13 @@ def save_data_to_table(mysql_conn, session_id: str, year_month: str, selected_da
         cur = mysql_conn.cursor()
         cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` = %s", (str(session_id).strip(), str(year_month).strip()))
         
+        # Auto-cleanup: remove older custom date ranges for this session so stale ad-hoc ranges never accumulate
+        if str(year_month).startswith("r_"):
+            try:
+                cur.execute(f"DELETE FROM `{TABLE_NAME}` WHERE `session_id` = %s AND `year_month` LIKE 'r_%%' AND `year_month` != %s", (str(session_id).strip(), str(year_month).strip()))
+            except Exception:
+                pass
+        
         sql = f"""
             INSERT INTO `{TABLE_NAME}`
                 (`session_id`, `year_month`, `selected_date`, `market_segment`,
@@ -845,8 +859,12 @@ def get_domestic_sales_value_achievement_controller(get_db_connection):
         force_refresh = (request.args.get("force_refresh", "").lower() in ("true", "1")) or \
                         (request.is_json and str(request.json.get("force_refresh", "")).lower() in ("true", "1"))
 
-        # 4. Check cache table if not force_refresh
-        if not force_refresh:
+        # For custom date ranges (starts with "r_"), always query live from HANA if HANA is available so value changes reflect immediately
+        is_date_range = str(year_month).startswith("r_") or period_info.get("meta", {}).get("filter_mode") == "date_range"
+        should_bypass_cache = force_refresh or (is_date_range and is_hana)
+
+        # 4. Check cache table if not should_bypass_cache
+        if not should_bypass_cache:
             cached = get_cached_data(mysql_conn, effective_session, year_month)
             if cached and cached.get("data"):
                 zone_data = fetch_zone_wise_domestic_achievement(

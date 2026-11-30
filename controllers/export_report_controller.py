@@ -1808,7 +1808,11 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
                 f.write(f"Error merging sheets: {traceback.format_exc()}\n")
 
-
+        # Build Day-wise comparison sheet as requested in MOM (30.11.2026)
+        try:
+            build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day)
+        except Exception as e_day:
+            print(f"[Excel Export] Warning: failed to build day-wise comparison sheet: {e_day}", flush=True)
 
         import os
 
@@ -1835,6 +1839,228 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
         if cursor:
 
             cursor.close()
+
+
+def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
+    """
+    Builds the 'Day-wise Comparison' worksheet comparing current month's sales
+    with the same month's sales from last year day-by-day.
+    Strictly follows MOM (30.11.2026):
+      - Segment: 10 (Replacement) and 50 (Export)
+      - Division / SPART: 10 and 20
+      - Country: IN, NP, BT
+    """
+    import calendar
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    ws_day = wb.create_sheet(title="Day-wise Comparison")
+    try:
+        ws_day.views.sheetView[0].showGridLines = True
+    except Exception:
+        pass
+
+    num_days_curr = calendar.monthrange(year, month)[1]
+    prev_year = year - 1
+    num_days_prev = calendar.monthrange(prev_year, month)[1]
+    max_days = max(num_days_curr, num_days_prev)
+
+    curr_start = f"{year}-{str(month).zfill(2)}-01"
+    curr_end = f"{year}-{str(month).zfill(2)}-{str(num_days_curr).zfill(2)}"
+    prev_start = f"{prev_year}-{str(month).zfill(2)}-01"
+    prev_end = f"{prev_year}-{str(month).zfill(2)}-{str(num_days_prev).zfill(2)}"
+
+    daily_curr = {d: 0.0 for d in range(1, max_days + 1)}
+    daily_prev = {d: 0.0 for d in range(1, max_days + 1)}
+
+    hana_conn = None
+    tunnel = None
+    try:
+        from helper.sap_analytics_service import get_sap_connection_for_session
+        hana_conn, tunnel, schema = get_sap_connection_for_session(conn, session_id)
+        if hana_conn:
+            cur_h = hana_conn.cursor()
+            day_query = f"""
+                SELECT 
+                    DAYOFMONTH(s."invoice_date") AS "Day",
+                    SUM(CASE WHEN s."invoice_date" >= TO_DATE('{curr_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{curr_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Curr_Daily",
+                    SUM(CASE WHEN s."invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Prev_Daily"
+                FROM (
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel"
+                    FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
+                    WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') <> 'X'
+                      AND (
+                          ("invoice_date" >= TO_DATE('{curr_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_end}', 'YYYY-MM-DD'))
+                          OR
+                          ("invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD'))
+                      )
+                    UNION ALL
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel"
+                    FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
+                    WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') <> 'X'
+                      AND (
+                          ("invoice_date" >= TO_DATE('{curr_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_end}', 'YYYY-MM-DD'))
+                          OR
+                          ("invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD'))
+                      )
+                ) s
+                INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
+                    ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
+                WHERE COALESCE(cm."KLABC", '') <> 'X'
+                  AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
+                GROUP BY DAYOFMONTH(s."invoice_date")
+                ORDER BY "Day" ASC
+            """
+            cur_h.execute(day_query)
+            for r in cur_h.fetchall():
+                d_num = int(r[0])
+                c_val = float(r[1] or 0.0)
+                p_val = float(r[2] or 0.0)
+                if d_num in daily_curr:
+                    daily_curr[d_num] = round(c_val, 2)
+                if d_num in daily_prev:
+                    daily_prev[d_num] = round(p_val, 2)
+            cur_h.close()
+    except Exception as e_h:
+        print(f"[Day-Wise Export] Note on HANA daily query: {e_h}", flush=True)
+    finally:
+        if hana_conn:
+            try: hana_conn.close()
+            except Exception: pass
+        if tunnel:
+            try: tunnel.stop()
+            except Exception: pass
+
+    navy_fill = PatternFill(start_color="1F497D", end_color="1F497D", fill_type="solid")
+    curr_hdr_fill = PatternFill(start_color="366092", end_color="366092", fill_type="solid")
+    prev_hdr_fill = PatternFill(start_color="595959", end_color="595959", fill_type="solid")
+    zebra_fill = PatternFill(start_color="F2F5F8", end_color="F2F5F8", fill_type="solid")
+    tot_fill = PatternFill(start_color="DCE6F1", end_color="DCE6F1", fill_type="solid")
+
+    font_title = Font(name="Calibri", size=14, bold=True, color="1F497D")
+    font_sub = Font(name="Calibri", size=10, italic=True, color="595959")
+    font_hdr = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    font_data = Font(name="Calibri", size=10)
+    font_tot = Font(name="Calibri", size=10, bold=True, color="000000")
+
+    thin_border = Border(
+        left=Side(style='thin', color='BFBFBF'),
+        right=Side(style='thin', color='BFBFBF'),
+        top=Side(style='thin', color='BFBFBF'),
+        bottom=Side(style='thin', color='BFBFBF')
+    )
+    tot_border = Border(
+        top=Side(style='thin', color='000000'),
+        bottom=Side(style='double', color='000000')
+    )
+
+    ws_day['A1'] = "REPLACEMENT SALES - DAY-WISE COMPARISON REPORT"
+    ws_day['A1'].font = font_title
+    month_name = calendar.month_name[month]
+    ws_day['A2'] = f"Month: {month_name} {prev_year} vs {month_name} {year} | Replacement (Div 10 & 20, Seg 10 & 50) | Values in ₹ Crores"
+    ws_day['A2'].font = font_sub
+
+    headers = [
+        "Day",
+        f"Date ({prev_year})",
+        f"Daily Sales {prev_year} (₹ Cr)",
+        f"MTD Sales {prev_year} (₹ Cr)",
+        f"Date ({year})",
+        f"Daily Sales {year} (₹ Cr)",
+        f"MTD Sales {year} (₹ Cr)",
+        "Daily Growth %",
+        "MTD Growth %"
+    ]
+    for col_idx, h_text in enumerate(headers, 1):
+        cell = ws_day.cell(row=4, column=col_idx, value=h_text)
+        cell.font = font_hdr
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        if f"{year}" in h_text and "Sales" in h_text:
+            cell.fill = curr_hdr_fill
+        elif f"{prev_year}" in h_text and "Sales" in h_text:
+            cell.fill = prev_hdr_fill
+        else:
+            cell.fill = navy_fill
+        cell.border = thin_border
+    ws_day.row_dimensions[4].height = 28
+
+    cum_curr = 0.0
+    cum_prev = 0.0
+    row_cursor = 5
+
+    for d in range(1, max_days + 1):
+        c_val = daily_curr.get(d, 0.0)
+        p_val = daily_prev.get(d, 0.0)
+        cum_curr += c_val
+        cum_prev += p_val
+
+        d_growth = round(((c_val - p_val) * 100.0 / p_val), 2) if p_val > 0 else (100.0 if c_val > 0 else 0.0)
+        m_growth = round(((cum_curr - cum_prev) * 100.0 / cum_prev), 2) if cum_prev > 0 else (100.0 if cum_curr > 0 else 0.0)
+
+        dt_curr_str = f"{str(d).zfill(2)}-{month_name[:3]}-{year}" if d <= num_days_curr else "-"
+        dt_prev_str = f"{str(d).zfill(2)}-{month_name[:3]}-{prev_year}" if d <= num_days_prev else "-"
+
+        row_vals = [
+            f"Day {d}",
+            dt_prev_str,
+            round(p_val, 2),
+            round(cum_prev, 2),
+            dt_curr_str,
+            round(c_val, 2),
+            round(cum_curr, 2),
+            f"{d_growth:+.2f}%" if (c_val > 0 or p_val > 0) else "0.00%",
+            f"{m_growth:+.2f}%" if (cum_curr > 0 or cum_prev > 0) else "0.00%"
+        ]
+
+        is_zebra = (d % 2 == 0)
+        for col_idx, val in enumerate(row_vals, 1):
+            cell = ws_day.cell(row=row_cursor, column=col_idx, value=val)
+            cell.font = font_data
+            cell.border = thin_border
+            if is_zebra:
+                cell.fill = zebra_fill
+            if col_idx in (1, 2, 5):
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+                if col_idx in (3, 4, 6, 7):
+                    cell.number_format = '#,##0.00'
+
+        row_cursor += 1
+
+    tot_d_growth = round(((cum_curr - cum_prev) * 100.0 / cum_prev), 2) if cum_prev > 0 else 0.0
+    tot_vals = [
+        "Total",
+        "",
+        round(cum_prev, 2),
+        round(cum_prev, 2),
+        "",
+        round(cum_curr, 2),
+        round(cum_curr, 2),
+        f"{tot_d_growth:+.2f}%",
+        f"{tot_d_growth:+.2f}%"
+    ]
+    for col_idx, val in enumerate(tot_vals, 1):
+        cell = ws_day.cell(row=row_cursor, column=col_idx, value=val)
+        cell.font = font_tot
+        cell.fill = tot_fill
+        cell.border = tot_border
+        if col_idx in (1, 2, 5):
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        else:
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+            if col_idx in (3, 4, 6, 7):
+                cell.number_format = '#,##0.00'
+    ws_day.row_dimensions[row_cursor].height = 22
+
+    col_widths = {1: 10, 2: 15, 3: 20, 4: 20, 5: 15, 6: 20, 7: 20, 8: 16, 9: 16}
+    for col_idx, w in col_widths.items():
+        col_letter = get_column_letter(col_idx)
+        ws_day.column_dimensions[col_letter].width = w
 
 
 

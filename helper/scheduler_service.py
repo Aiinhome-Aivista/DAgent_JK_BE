@@ -206,6 +206,22 @@ def _execute_sync_task(origin: str = "scheduled"):
             except Exception as e:
                 print(f"[Scheduler] ❌ Error syncing zone_wise_sales_achievement: {e}", flush=True)
 
+            # Purge stale ad-hoc custom date ranges during scheduler sync so tables remain clean
+            try:
+                cur_purge = conn.cursor()
+                for tbl in (
+                    "sales_summary_domestic_sales_value_achievement",
+                    "sales_summary_zone_wise_sales_achievement",
+                    "sales_summary_sales_report_by_values",
+                    "sales_summary_sales_numbers",
+                    "sales_summary_no_values"
+                ):
+                    cur_purge.execute(f"DELETE FROM `{tbl}` WHERE `session_id` = %s AND `year_month` LIKE 'r_%%'", (s_id,))
+                conn.commit()
+                cur_purge.close()
+            except Exception:
+                pass
+
             # 7. Sales Revenue Plan vs Sale (Dedicated controller & table)
             t_step = time.time()
             print(f"[Scheduler] ⏳ [7/13] Syncing Sales Revenue Plan vs Sale...", flush=True)
