@@ -52,8 +52,8 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
                 cursor.execute("SELECT * FROM sales_summary_domestic_sales_value_achievement WHERE `session_id`=%s AND `year_month`=%s ORDER BY id ASC", (session_id, ym_str))
                 c_rows = cursor.fetchall()
                 if c_rows:
-                    if any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in c_rows):
-                        print(f"[Excel Export] Stale legacy 12-month figure found in sheet 1 cache. Ignoring cache.", flush=True)
+                    if any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in c_rows) or len(c_rows) < 4:
+                        print(f"[Excel Export] Stale or incomplete sheet 1 cache found ({len(c_rows)} rows). Ignoring cache.", flush=True)
                     else:
                         rows = c_rows
                         print(f"[Excel Export] Sheet 1 loaded {len(rows)} rows from synced table.", flush=True)
@@ -522,27 +522,16 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
             
 
             # Apply formatting
-
-            is_subtotal = "OEM+STU+DEF" in label or "Repl" in label or "Total" in label
-
+            is_grand_total = label.lower() == "domestic" or "total replacement" in label.lower()
+            is_subtotal = "OEM+STU+DEF" in label or "Repl" in label or ("Total" in label and not is_grand_total)
             is_purple = "Total" in label and ("4" in label or "2/3" in label)
 
-            is_grand_total = label.lower() == "domestic"
-
-            
-
             fill_color = None
-
             if is_grand_total:
-
                 fill_color = fill_blue
-
             elif is_purple:
-
                 fill_color = fill_pink
-
             elif is_subtotal:
-
                 fill_color = fill_yellow
 
             

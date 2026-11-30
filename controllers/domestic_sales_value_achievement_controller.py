@@ -306,6 +306,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             S."invoice_value",
 
             CASE
+                WHEN S."distribution_channel" IN ('50', 50) THEN 'Export (Nepal & Bhutan)'
                 WHEN (
                     TRIM(COALESCE(M."CAT_CODE", C."CAT_CODE", '')) IN ('B1', 'H1', 'S1')
                     OR UPPER(TRIM(COALESCE(C."CAT_DESC", ''))) IN ('MOTOR', '3WH', 'SCOOTER', '3W', 'MOTORCYCLE')
@@ -433,6 +434,11 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
 
         SELECT '2/3 Wheelers' AS MARKET_SEGMENT
         FROM DUMMY
+
+        UNION ALL
+
+        SELECT 'Export (Nepal & Bhutan)' AS MARKET_SEGMENT
+        FROM DUMMY
     )
 
     SELECT
@@ -485,29 +491,18 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
         CASE
             WHEN MS.MARKET_SEGMENT = '4 Wheelers' THEN 1
             WHEN MS.MARKET_SEGMENT = '2/3 Wheelers' THEN 2
-            WHEN MS.MARKET_SEGMENT = 'OEM + DEF' THEN 3
-            WHEN MS.MARKET_SEGMENT = 'STU' THEN 4
-            ELSE 5
+            WHEN MS.MARKET_SEGMENT = 'Export (Nepal & Bhutan)' THEN 3
+            ELSE 4
         END
     """
     sanitize_and_execute_hana(cursor, schema, hana_sql)
     cols = [d[0].upper() for d in cursor.description]
     raw_rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
 
-    # Format rows and compute all 7 market segments matching user's Excel/UI:
-    # 1. 4 Wheelers (Distribution Channel 10, non-2/3W)
-    # 2. 2/3 Wheelers (Distribution Channel 10, Scooter / Motor Cycle / 3WH)
-    # 3. Repl (4 & 2/3 Whlrs) - Subtotal (Row 1 + Row 2)
-    # 4. OEM + DEF (Distribution Channels 20 & 40)
-    # 5. STU (Distribution Channel 30)
-    # 6. OEM + STU + DEF - Subtotal (Row 4 + Row 5)
-    # 7. Domestic - Grand Total (Row 3 + Row 6)
-    # Scale to ₹ in Crores (1 Cr = 10,000,000) matching executive / client management reports
     scale = 10000000.0
     four_w = next((r for r in raw_rows if r.get("MARKET_SEGMENT") == "4 Wheelers"), {})
     two_three_w = next((r for r in raw_rows if r.get("MARKET_SEGMENT") == "2/3 Wheelers"), {})
-    oem_def = next((r for r in raw_rows if r.get("MARKET_SEGMENT") == "OEM + DEF"), {})
-    stu = next((r for r in raw_rows if r.get("MARKET_SEGMENT") == "STU"), {})
+    export_row = next((r for r in raw_rows if r.get("MARKET_SEGMENT") == "Export (Nepal & Bhutan)"), {})
 
     def _val(row, k):
         v = float(row.get(k) or 0)
@@ -555,12 +550,16 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
 
     r_4w = _calc_row("4 Wheelers", four_w, is_tot=False)
     r_23w = _calc_row("2/3 Wheelers", two_three_w, is_tot=False)
-    r_repl = _sum_rows("Repl (4 & 2/3 Whlrs)", r_4w, r_23w, is_tot=True)
+    r_repl = _sum_rows("Repl (4 & 2/3 Whlrs) - Total", r_4w, r_23w, is_tot=True)
+    r_export = _calc_row("Export (Nepal & Bhutan)", export_row, is_tot=False)
+    r_grand_total = _sum_rows("Total Replacement Sales", r_repl, r_export, is_tot=True)
 
     result_rows = [
         r_4w,
         r_23w,
-        r_repl
+        r_repl,
+        r_export,
+        r_grand_total
     ]
     return result_rows
 
@@ -575,13 +574,14 @@ def get_cached_data(mysql_conn, session_id: str, year_month: str):
                    `selected_date`, `last_synced_at`
             FROM `{TABLE_NAME}`
             WHERE `session_id` = %s AND `year_month` = %s
-              AND `market_segment` IN ('4 Wheelers', '2/3 Wheelers', 'Repl (4 & 2/3 Whlrs)')
             ORDER BY 
                 CASE 
                     WHEN `market_segment` = '4 Wheelers' THEN 1
                     WHEN `market_segment` = '2/3 Wheelers' THEN 2
-                    WHEN `market_segment` = 'Repl (4 & 2/3 Whlrs)' THEN 3
-                    ELSE 4
+                    WHEN `market_segment` LIKE 'Repl%' THEN 3
+                    WHEN `market_segment` LIKE 'Export%' THEN 4
+                    WHEN `market_segment` LIKE 'Total%' THEN 5
+                    ELSE 6
                 END
         """, (str(session_id).strip(), str(year_month).strip()))
         rows = cur.fetchall()
@@ -589,9 +589,9 @@ def get_cached_data(mysql_conn, session_id: str, year_month: str):
         if not rows:
             return None
 
-        # Automatically invalidate stale legacy cache if it contains the old 12-month figure (> 3000 Cr)
-        if any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in rows):
-            print(f"[{TABLE_NAME}] Detected legacy 12-month cached figure (>3000 Cr) in MySQL cache. Invalidating cache to trigger fresh calculation.", flush=True)
+        # Automatically invalidate stale cache if fewer than 5 rows or contains old 12-month figure (> 3000 Cr)
+        if len(rows) < 4 or any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in rows):
+            print(f"[{TABLE_NAME}] Detected incomplete/stale cache in MySQL cache. Invalidating cache to trigger fresh calculation.", flush=True)
             return None
 
         last_sync = rows[0].get("last_synced_at") if isinstance(rows[0], dict) else None
@@ -608,7 +608,7 @@ def get_cached_data(mysql_conn, session_id: str, year_month: str):
                 "achievement_pct": float(r.get("achievement_pct") or 0),
                 "sale_for_the_day": float(r.get("sale_for_the_day") or 0),
                 "growth_over_lysmt": float(r.get("growth_over_lysmt") or 0),
-                "is_total": "Repl" in seg or "OEM + STU + DEF" in seg or seg == "Domestic"
+                "is_total": "Repl" in seg or "Total" in seg or "OEM + STU + DEF" in seg or seg == "Domestic"
             })
         return {"data": result, "selected_date": sel_date, "_last_synced_at": str(last_sync) if last_sync else None}
     except Exception as e:
