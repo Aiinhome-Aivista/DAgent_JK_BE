@@ -549,7 +549,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
     tot_achvt_tot = tot_achv_pct
 
     results.append({
-        "zone": "Total",
+        "zone": "Total (Repl + Export)",
         "prev_4w": tot_prev_4w,
         "prev_23w": tot_prev_23w,
         "prev_total": tot_prev_tot,
@@ -823,7 +823,7 @@ def get_sales_report_by_values_controller(get_db_connection):
                     {"zone": "South - I",  "prev_4w": 0.0, "prev_23w": 0.0, "prev_total": 0.0, "target_4w": 0.0, "target_23w": 0.0, "target_total": 0.0, "actual_4w": 0.0, "actual_23w": 0.0, "actual_total": 0.0, "achievement_pct": 0.0, "sale_for_the_day": 0.0, "asking_rate": 0.0, "achvt_4w": 0.0, "achvt_23w": 0.0, "achvt_total": 0.0, "sort_order": 5, "is_total": False},
                     {"zone": "South - II", "prev_4w": 0.0, "prev_23w": 0.0, "prev_total": 0.0, "target_4w": 0.0, "target_23w": 0.0, "target_total": 0.0, "actual_4w": 0.0, "actual_23w": 0.0, "actual_total": 0.0, "achievement_pct": 0.0, "sale_for_the_day": 0.0, "asking_rate": 0.0, "achvt_4w": 0.0, "achvt_23w": 0.0, "achvt_total": 0.0, "sort_order": 6, "is_total": False},
                     {"zone": "Nepal",      "prev_4w": 0.0, "prev_23w": 0.0, "prev_total": 0.0, "target_4w": 0.0, "target_23w": 0.0, "target_total": 0.0, "actual_4w": 0.0, "actual_23w": 0.0, "actual_total": 0.0, "achievement_pct": 0.0, "sale_for_the_day": 0.0, "asking_rate": 0.0, "achvt_4w": 0.0, "achvt_23w": 0.0, "achvt_total": 0.0, "sort_order": 7, "is_total": False},
-                    {"zone": "Total",      "prev_4w": 0.0, "prev_23w": 0.0, "prev_total": 0.0, "target_4w": 0.0, "target_23w": 0.0, "target_total": 0.0, "actual_4w": 0.0, "actual_23w": 0.0, "actual_total": 0.0, "achievement_pct": 0.0, "sale_for_the_day": 0.0, "asking_rate": 0.0, "achvt_4w": 0.0, "achvt_23w": 0.0, "achvt_total": 0.0, "sort_order": 999, "is_total": True}
+                    {"zone": "Total (Repl + Export)", "prev_4w": 0.0, "prev_23w": 0.0, "prev_total": 0.0, "target_4w": 0.0, "target_23w": 0.0, "target_total": 0.0, "actual_4w": 0.0, "actual_23w": 0.0, "actual_total": 0.0, "achievement_pct": 0.0, "sale_for_the_day": 0.0, "asking_rate": 0.0, "achvt_4w": 0.0, "achvt_23w": 0.0, "achvt_total": 0.0, "sort_order": 999, "is_total": True}
                 ]
 
         meta_info = period_info["meta"]

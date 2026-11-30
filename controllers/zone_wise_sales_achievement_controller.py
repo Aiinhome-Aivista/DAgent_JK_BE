@@ -438,7 +438,7 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
     tot_grth_pct = round(((tot_actual - tot_prev_mtd) * 100.0 / tot_prev_mtd), 2) if tot_prev_mtd > 0 else 0.0
 
     results.append({
-        "zone": "Total (Repl)",
+        "zone": "Total (Repl + Export)",
         "prev_year_actual_month": tot_prev_month,
         "prev_year_actual_mtd": tot_prev_mtd,
         "target": tot_target,
@@ -666,7 +666,7 @@ def get_zone_wise_sales_achievement_controller(get_db_connection):
                 {"zone": "South - I", "prev_year_actual_month": 0, "prev_year_actual_mtd": 0, "target": 0, "actual": 0, "achievement_pct": 0, "sale_for_the_day": 0, "growth_over_lysmt": 0, "sort_order": 5, "is_total": False},
                 {"zone": "South - II", "prev_year_actual_month": 0, "prev_year_actual_mtd": 0, "target": 0, "actual": 0, "achievement_pct": 0, "sale_for_the_day": 0, "growth_over_lysmt": 0, "sort_order": 6, "is_total": False},
                 {"zone": "Nepal", "prev_year_actual_month": 0, "prev_year_actual_mtd": 0, "target": 0, "actual": 0, "achievement_pct": 0, "sale_for_the_day": 0, "growth_over_lysmt": 0, "sort_order": 7, "is_total": False},
-                {"zone": "Total (Repl)", "prev_year_actual_month": 0, "prev_year_actual_mtd": 0, "target": 0, "actual": 0, "achievement_pct": 0, "sale_for_the_day": 0, "growth_over_lysmt": 0, "sort_order": 99, "is_total": True}
+                {"zone": "Total (Repl + Export)", "prev_year_actual_month": 0, "prev_year_actual_mtd": 0, "target": 0, "actual": 0, "achievement_pct": 0, "sale_for_the_day": 0, "growth_over_lysmt": 0, "sort_order": 99, "is_total": True}
             ]
 
         # 6. Save into cache table
