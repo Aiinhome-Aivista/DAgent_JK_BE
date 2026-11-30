@@ -62,7 +62,11 @@ def parse_period_args(
             curr_to = e_dt.strftime("%Y-%m-%d")
             prev_from = (s_dt.replace(year=s_dt.year - 1)).strftime("%Y-%m-%d")
             prev_to = (e_dt.replace(year=e_dt.year - 1)).strftime("%Y-%m-%d")
-            prev_month_end = prev_to
+
+            # Full month boundaries in previous year for the 'Month' comparison
+            last_d_prev_month = calendar.monthrange(e_dt.year - 1, e_dt.month)[1]
+            prev_month_start = f"{s_dt.year - 1}-{s_dt.month:02d}-01"
+            prev_month_end = f"{e_dt.year - 1}-{e_dt.month:02d}-{last_d_prev_month:02d}"
             day_date = curr_to
 
             # Collect all distinct year-months spanned by the date range for Target aggregation
@@ -87,6 +91,7 @@ def parse_period_args(
                 "curr_to": curr_to,
                 "prev_from": prev_from,
                 "prev_to": prev_to,
+                "prev_month_start": prev_month_start,
                 "prev_month_end": prev_month_end,
                 "day_date": day_date,
                 "target_ymonths": t_ymonths,
@@ -183,6 +188,7 @@ def parse_period_args(
             "curr_to": curr_to,
             "prev_from": prev_from,
             "prev_to": prev_to,
+            "prev_month_start": prev_from,
             "prev_month_end": prev_month_end,
             "day_date": day_date,
             "target_ymonths": [ym_str],
@@ -247,6 +253,7 @@ def parse_period_args(
         "curr_to": curr_to,
         "prev_from": prev_from,
         "prev_to": prev_to,
+        "prev_month_start": prev_from,
         "prev_month_end": prev_month_end,
         "day_date": day_date,
         "target_ymonths": t_ymonths,

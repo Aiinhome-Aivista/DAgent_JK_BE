@@ -167,9 +167,10 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
     if period_info:
         curr_from = period_info["curr_from"]
         curr_to = period_info["curr_to"]
-        curr_month_end = period_info["curr_to"]
+        curr_month_end = period_info.get("curr_month_end", period_info["curr_to"])
         prev_from = period_info["prev_from"]
         prev_to = period_info["prev_to"]
+        prev_month_start = period_info.get("prev_month_start", period_info["prev_from"])
         prev_month_end = period_info.get("prev_month_end", period_info["prev_to"])
         day_date = period_info["day_date"]
         tgt_ym_list = ", ".join(f"'{ym}'" for ym in period_info.get("target_ymonths", [year_month]))
@@ -192,6 +193,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
 
         last_day_prev = calendar.monthrange(prev_yr, curr_mo)[1]
         prev_from = f"{prev_yr}-{str(curr_mo).zfill(2)}-01"
+        prev_month_start = prev_from
         prev_to = f"{prev_yr}-{str(curr_mo).zfill(2)}-{str(min(day_clamped, last_day_prev)).zfill(2)}"
         prev_month_end = f"{prev_yr}-{str(curr_mo).zfill(2)}-{str(last_day_prev).zfill(2)}"
 
@@ -221,7 +223,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
           AND (
-              ("invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
+              ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
@@ -242,7 +244,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
           AND (
-              ("invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
+              ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
@@ -302,8 +304,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             Zone_Name,
             Zone_Code,
             -- Previous Year Month
-            SUM(CASE WHEN Segment = '4_Whlrs' AND "invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Prev_4W,
-            SUM(CASE WHEN Segment = '2_3_Whlrs' AND "invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Prev_23W,
+            SUM(CASE WHEN Segment = '4_Whlrs' AND "invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Prev_4W,
+            SUM(CASE WHEN Segment = '2_3_Whlrs' AND "invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Prev_23W,
             -- Current Year Month
             SUM(CASE WHEN Segment = '4_Whlrs' AND "invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Curr_4W,
             SUM(CASE WHEN Segment = '2_3_Whlrs' AND "invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN "invoice_value" ELSE 0 END) / 10000000.0 AS Curr_23W,

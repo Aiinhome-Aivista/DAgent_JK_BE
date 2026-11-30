@@ -222,8 +222,10 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
     """
     if period_info:
         curr_from = period_info["curr_from"]
-        curr_month_end = period_info["curr_to"]
+        curr_month_end = period_info.get("curr_month_end", period_info["curr_to"])
         prev_from = period_info["prev_from"]
+        prev_to = period_info["prev_to"]
+        prev_month_start = period_info.get("prev_month_start", period_info["prev_from"])
         prev_month_end = period_info.get("prev_month_end", period_info["prev_to"])
         day_date = period_info["day_date"]
         tgt_ym_list = ", ".join(f"'{ym}'" for ym in period_info.get("target_ymonths", [year_month]))
@@ -239,12 +241,15 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         except Exception:
             sel_d = last_day_curr
 
+        day_clamped = min(sel_d, last_day_curr)
         curr_from = f"{curr_yr}-{str(curr_mo).zfill(2)}-01"
-        curr_month_end = f"{curr_yr}-{str(curr_mo).zfill(2)}-{str(min(sel_d, last_day_curr)).zfill(2)}"
+        curr_month_end = f"{curr_yr}-{str(curr_mo).zfill(2)}-{str(day_clamped).zfill(2)}"
         day_date = str(selected_date)
 
         last_day_prev = calendar.monthrange(prev_yr, curr_mo)[1]
         prev_from = f"{prev_yr}-{str(curr_mo).zfill(2)}-01"
+        prev_month_start = prev_from
+        prev_to = f"{prev_yr}-{str(curr_mo).zfill(2)}-{str(min(day_clamped, last_day_prev)).zfill(2)}"
         prev_month_end = f"{prev_yr}-{str(curr_mo).zfill(2)}-{str(last_day_prev).zfill(2)}"
         target_where = f'(CAST(tgt."YMONTH" AS VARCHAR) = \'{year_month}\' OR tgt."YMONTH" = \'{year_month}\')'
 
@@ -271,7 +276,7 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
           AND (
-              ("invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
+              ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
@@ -292,7 +297,7 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
           AND (
-              ("invoice_date" >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
+              ("invoice_date" >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD'))
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
@@ -382,7 +387,7 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         SELECT
             Category,
             -- Replacement Prior Year Month Actual
-            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{prev_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Prev_Act,
+            SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{prev_month_start}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{prev_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Prev_Act,
             -- Replacement Current Month MTD Total
             SUM(CASE WHEN (dist_ch = '10' OR dist_ch = 10) AND ddate >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND ddate <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD') THEN qty ELSE 0 END) AS Repl_Total,
             -- Replacement Today
