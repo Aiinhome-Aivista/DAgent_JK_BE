@@ -52,8 +52,11 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
                 cursor.execute("SELECT * FROM sales_summary_domestic_sales_value_achievement WHERE `session_id`=%s AND `year_month`=%s ORDER BY id ASC", (session_id, ym_str))
                 c_rows = cursor.fetchall()
                 if c_rows:
-                    rows = c_rows
-                    print(f"[Excel Export] Sheet 1 loaded {len(rows)} rows from synced table.", flush=True)
+                    if any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in c_rows):
+                        print(f"[Excel Export] Stale legacy 12-month figure found in sheet 1 cache. Ignoring cache.", flush=True)
+                    else:
+                        rows = c_rows
+                        print(f"[Excel Export] Sheet 1 loaded {len(rows)} rows from synced table.", flush=True)
             except Exception as e:
                 print(f"[Excel Export] Note on table fetch for sheet 1: {e}", flush=True)
 
@@ -105,8 +108,8 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
                 print(f"[Excel Export] Note on table fetch for sheet 4: {e}", flush=True)
 
         is_sap_session = False
-        # Optional fallback to SAP HANA only if tables are completely empty
-        if not rows and not rows_ws1 and not rows_ws2 and not rows_ws3:
+        # Optional fallback to SAP HANA if any sheet table is empty or invalidated
+        if not rows or not rows_ws1 or not rows_ws2 or not rows_ws3:
             from helper.sap_analytics_service import (
                 get_sap_connection_for_session,
                 query_domestic_sales_value_achievements_hana,
@@ -496,6 +499,8 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
             val_month = row.get('Month') if row.get('Month') is not None else row.get('prev_year_actual_month', row.get('month', 0))
             val_mtd = row.get('MTD') if row.get('MTD') is not None else row.get('prev_year_actual_mtd', row.get('mtd', 0))
+            if float(val_month or 0) > 3000 and float(val_mtd or 0) > 0:
+                val_month = val_mtd
             val_target = row.get('Target') if row.get('Target') is not None else row.get('target', 0)
             val_actual = row.get('Actual') if row.get('Actual') is not None else row.get('actual', 0)
             val_day = row.get('Sale_For_Day') if row.get('Sale_For_Day') is not None else (row.get('sale_for_the_day') if row.get('sale_for_the_day') is not None else row.get('sale_for_day', 0))

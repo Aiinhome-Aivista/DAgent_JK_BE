@@ -224,7 +224,7 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         curr_from = period_info["curr_from"]
         curr_month_end = period_info["curr_to"]
         prev_from = period_info["prev_from"]
-        prev_month_end = period_info["prev_to"]
+        prev_month_end = period_info.get("prev_month_end", period_info["prev_to"])
         day_date = period_info["day_date"]
         tgt_ym_list = ", ".join(f"'{ym}'" for ym in period_info.get("target_ymonths", [year_month]))
         target_where = f'(CAST(tgt."YMONTH" AS VARCHAR) IN ({tgt_ym_list}) OR tgt."YMONTH" IN ({tgt_ym_list}))'

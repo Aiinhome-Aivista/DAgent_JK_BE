@@ -163,6 +163,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
     if period_info:
         tgt_ym_list = ", ".join(f"'{ym}'" for ym in period_info.get("target_ymonths", [year_month]))
         target_where = f'(CAST(T."YMONTH" AS VARCHAR) IN ({tgt_ym_list}) OR T."YMONTH" IN ({tgt_ym_list}))'
+        prev_month_end_val = period_info.get("prev_month_end", period_info.get("prev_to"))
         date_params_cte = f"""
             SELECT
                 '{period_info.get("cache_key", year_month)}' AS P_YEAR_MONTH,
@@ -170,7 +171,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
                 TO_DATE('{period_info.get("curr_from")}') AS CURRENT_MONTH_START,
                 ADD_DAYS(TO_DATE('{period_info.get("curr_to")}'), 1) AS CURRENT_MTD_END,
                 TO_DATE('{period_info.get("prev_from")}') AS PREVIOUS_MONTH_START,
-                ADD_DAYS(TO_DATE('{period_info.get("prev_to")}'), 1) AS CURRENT_MONTH_END,
+                ADD_DAYS(TO_DATE('{prev_month_end_val}'), 1) AS PREVIOUS_MONTH_END,
+                ADD_DAYS(TO_DATE('{period_info.get("curr_to")}'), 1) AS CURRENT_MONTH_END,
                 TO_DATE('{period_info.get("prev_to")}') AS PREVIOUS_SELECTED_DATE
             FROM DUMMY
         """
@@ -186,6 +188,10 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
                     TO_DATE(P_YEAR_MONTH || '01', 'YYYYMMDD'),
                     -12
                 ) AS PREVIOUS_MONTH_START,
+                ADD_MONTHS(
+                    TO_DATE(P_YEAR_MONTH || '01', 'YYYYMMDD'),
+                    -11
+                ) AS PREVIOUS_MONTH_END,
                 ADD_MONTHS(
                     TO_DATE(P_YEAR_MONTH || '01', 'YYYYMMDD'),
                     1
@@ -272,8 +278,11 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
         INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
             ON LTRIM(S."dealer_code", '0') = LTRIM(cm."KUNNR", '0')
         WHERE
-            S."invoice_date" >= D.PREVIOUS_MONTH_START
-            AND S."invoice_date" < D.CURRENT_MTD_END
+            (
+                (S."invoice_date" >= D.PREVIOUS_MONTH_START AND S."invoice_date" < D.PREVIOUS_MONTH_END)
+                OR
+                (S."invoice_date" >= D.CURRENT_MONTH_START AND S."invoice_date" < D.CURRENT_MTD_END)
+            )
             AND COALESCE(cm."KLABC", '') <> 'X'
     ),
 
@@ -316,7 +325,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             SUM(
                 CASE
                     WHEN S."invoice_date" >= D.PREVIOUS_MONTH_START
-                     AND S."invoice_date" < D.CURRENT_MONTH_START
+                     AND S."invoice_date" < D.PREVIOUS_MONTH_END
                     THEN S."invoice_value"
                     ELSE 0
                 END
@@ -565,6 +574,11 @@ def get_cached_data(mysql_conn, session_id: str, year_month: str):
         rows = cur.fetchall()
         cur.close()
         if not rows:
+            return None
+
+        # Automatically invalidate stale legacy cache if it contains the old 12-month figure (> 3000 Cr)
+        if any(float(r.get("prev_year_actual_month") or 0) > 3000 for r in rows):
+            print(f"[{TABLE_NAME}] Detected legacy 12-month cached figure (>3000 Cr) in MySQL cache. Invalidating cache to trigger fresh calculation.", flush=True)
             return None
 
         last_sync = rows[0].get("last_synced_at") if isinstance(rows[0], dict) else None

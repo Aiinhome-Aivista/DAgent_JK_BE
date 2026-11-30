@@ -62,6 +62,7 @@ def parse_period_args(
             curr_to = e_dt.strftime("%Y-%m-%d")
             prev_from = (s_dt.replace(year=s_dt.year - 1)).strftime("%Y-%m-%d")
             prev_to = (e_dt.replace(year=e_dt.year - 1)).strftime("%Y-%m-%d")
+            prev_month_end = prev_to
             day_date = curr_to
 
             # Collect all distinct year-months spanned by the date range for Target aggregation
@@ -86,6 +87,7 @@ def parse_period_args(
                 "curr_to": curr_to,
                 "prev_from": prev_from,
                 "prev_to": prev_to,
+                "prev_month_end": prev_month_end,
                 "day_date": day_date,
                 "target_ymonths": t_ymonths,
                 "cache_key": cache_key,
@@ -164,8 +166,10 @@ def parse_period_args(
         curr_to = f"{cur_yr}-{m_num:02d}-{active_d:02d}"
         
         last_d_prev = calendar.monthrange(cur_yr - 1, m_num)[1]
+        active_d_prev = min(active_d, last_d_prev)
         prev_from = f"{cur_yr - 1}-{m_num:02d}-01"
-        prev_to = f"{cur_yr - 1}-{m_num:02d}-{last_d_prev:02d}"
+        prev_month_end = f"{cur_yr - 1}-{m_num:02d}-{last_d_prev:02d}"
+        prev_to = f"{cur_yr - 1}-{m_num:02d}-{active_d_prev:02d}"
         day_date = f"{cur_yr}-{m_num:02d}-{active_d:02d}"
 
         ym_str = f"{cur_yr}{m_num:02d}"
@@ -179,6 +183,7 @@ def parse_period_args(
             "curr_to": curr_to,
             "prev_from": prev_from,
             "prev_to": prev_to,
+            "prev_month_end": prev_month_end,
             "day_date": day_date,
             "target_ymonths": [ym_str],
             "cache_key": ym_str,
@@ -211,8 +216,10 @@ def parse_period_args(
     curr_to = f"{cur_yr}-{last_m:02d}-{active_d:02d}"
 
     last_d_prev = calendar.monthrange(cur_yr - 1, last_m)[1]
+    active_d_prev = min(active_d, last_d_prev)
     prev_from = f"{cur_yr - 1}-{first_m:02d}-01"
-    prev_to = f"{cur_yr - 1}-{last_m:02d}-{last_d_prev:02d}"
+    prev_month_end = f"{cur_yr - 1}-{last_m:02d}-{last_d_prev:02d}"
+    prev_to = f"{cur_yr - 1}-{last_m:02d}-{active_d_prev:02d}"
     day_date = f"{cur_yr}-{last_m:02d}-{active_d:02d}"
 
     t_ymonths = [f"{cur_yr}{m:02d}" for m in parsed_months]
@@ -240,6 +247,7 @@ def parse_period_args(
         "curr_to": curr_to,
         "prev_from": prev_from,
         "prev_to": prev_to,
+        "prev_month_end": prev_month_end,
         "day_date": day_date,
         "target_ymonths": t_ymonths,
         "cache_key": cache_key,
