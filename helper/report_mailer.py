@@ -528,6 +528,8 @@ def check_and_send_scheduled_reports():
         conn = get_db_connection()
         if not conn: return
         cursor = conn.cursor()
+        from controllers.scheduled_reports_controller import ensure_scheduled_reports_schema
+        ensure_scheduled_reports_schema(cursor, conn)
         
         print(f"[Mailer] Checking schedules for {current_day} at {current_time}...", flush=True)
         
@@ -536,6 +538,8 @@ def check_and_send_scheduled_reports():
                 sr.id AS schedule_id,
                 sr.workspace_id,
                 sr.report_ids,
+                sr.start_date,
+                sr.end_date,
                 w.workspace_db,
                 w.workspace_name,
                 w.session_id,
@@ -586,15 +590,18 @@ def check_and_send_scheduled_reports():
             print(f"[Mailer] Executive Analysis Summary prepared for {schedule['email']} (chars: {len(summary_md)}, html_chars: {len(summary_html)})", flush=True)
 
             pdf_path = None
-            should_gen_pdf = (not parsed_rids) or any(rid in parsed_rids for rid in ('1', '2', '3', '4', '8', '11', '12'))
+            should_gen_pdf = (not parsed_rids) or ('18' in parsed_rids) or any(
+                rid in parsed_rids for rid in ('1', '2', '3', '4', '5', '6', '7', '8', '10', '11', '12')
+            )
             if should_gen_pdf:
+                pdf_ids = None if (not parsed_rids or '18' in parsed_rids) else schedule['report_ids']
                 print(f"[Mailer] Generating PDF report for {schedule['email']}...", flush=True)
                 # 1. Generate PDF Report (with executive summary embedded, no hyperlinks)
                 pdf_path = generate_pdf_report(
                     db_conn=conn, 
                     workspace_name=schedule['workspace_name'],
                     session_id=schedule['session_id'],
-                    report_ids=schedule['report_ids'],
+                    report_ids=pdf_ids,
                     summary_text=summary_md
                 )
                 if not pdf_path:
@@ -603,9 +610,32 @@ def check_and_send_scheduled_reports():
                     print(f"[Mailer] PDF generated successfully at {pdf_path}", flush=True)
 
             excel_path = None
-            should_gen_excel = (not parsed_rids) or ('9' in parsed_rids)
+            excel_sheet_map = {'13': 's1', '14': 's2', '15': 's3', '16': 's4'}
+            has_all_excel = (not parsed_rids) or ('9' in parsed_rids)
+            has_granular_excel = any(rid in parsed_rids for rid in ('13', '14', '15', '16', '17'))
+            should_gen_excel = has_all_excel or has_granular_excel
+
             if should_gen_excel:
-                print(f"[Mailer] Generating Excel report for {schedule['email']}...", flush=True)
+                if has_all_excel:
+                    selected_sheets = None
+                    include_day_wise = True
+                else:
+                    selected_sheets = [excel_sheet_map[rid] for rid in ('13', '14', '15', '16') if rid in parsed_rids]
+                    include_day_wise = ('17' in parsed_rids)
+
+                sched_start_date = schedule.get('start_date')
+                sched_end_date = schedule.get('end_date')
+                if hasattr(sched_start_date, 'strftime'):
+                    sched_start_date = sched_start_date.strftime('%Y-%m-%d')
+                if hasattr(sched_end_date, 'strftime'):
+                    sched_end_date = sched_end_date.strftime('%Y-%m-%d')
+
+                print(
+                    f"[Mailer] Generating Excel report for {schedule['email']} "
+                    f"(sheets={selected_sheets or 'ALL'}, day_wise={include_day_wise}, "
+                    f"range={sched_start_date}..{sched_end_date})...",
+                    flush=True
+                )
                 # 1b. Generate Excel Report
                 from controllers.export_report_controller import generate_domestic_sales_excel
                 now = datetime.datetime.now()
@@ -615,7 +645,11 @@ def check_and_send_scheduled_reports():
                     session_id=schedule['session_id'],
                     year=now.year,
                     month=now.month,
-                    day=now.day
+                    day=now.day,
+                    selected_sheets=selected_sheets,
+                    include_day_wise=include_day_wise,
+                    start_date=sched_start_date,
+                    end_date=sched_end_date
                 )
                 if excel_conn:
                     excel_conn.close()

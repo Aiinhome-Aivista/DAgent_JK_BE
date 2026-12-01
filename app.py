@@ -251,7 +251,8 @@ from controllers.scheduled_reports_controller import (
 
     add_schedule_controller, get_schedules_controller, 
 
-    update_schedule_controller, delete_schedule_controller
+    update_schedule_controller, delete_schedule_controller,
+    get_report_options_controller
 
 )
 
@@ -2249,6 +2250,13 @@ def api_delete_prompt_type(id):
 
 # from controllers.pricing_controller import cleanup_audit_memory_chats
 
+
+
+@app.route("/api/scheduled-report-options", methods=["GET"])
+
+def get_scheduled_report_options():
+
+    return get_report_options_controller()
 
 
 @app.route("/api/scheduled-reports", methods=["GET"])

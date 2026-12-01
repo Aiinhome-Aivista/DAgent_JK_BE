@@ -9,7 +9,7 @@ from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 
 
 
-def generate_domestic_sales_excel(conn, session_id, year, month, day, return_worksheets=False):
+def generate_domestic_sales_excel(conn, session_id, year, month, day, return_worksheets=False, selected_sheets=None, include_day_wise=True, start_date=None, end_date=None):
 
     cursor = None
 
@@ -33,9 +33,17 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
             is_mysql_connector = False
 
-        print(f"[Excel Export] Generating domestic sales report for {year}-{month}-{day}", flush=True)
+        print(f"[Excel Export] Generating domestic sales report for {year}-{month}-{day} (sheets={selected_sheets}, day_wise={include_day_wise}, range={start_date}..{end_date})", flush=True)
 
-        
+        active_sheets = {"s1", "s2", "s3", "s4"} if selected_sheets is None else set(selected_sheets)
+        has_custom_range = bool(start_date and end_date)
+        custom_period_info = None
+        if has_custom_range:
+            from helper.period_filter_helper import parse_period_args
+            custom_period_info = parse_period_args({"start_date": start_date, "end_date": end_date}, default_year=year, default_month=month, default_day=day)
+            year = custom_period_info["year"]
+            month = custom_period_info["selected_month"]
+            day = custom_period_info["selected_day"]
 
         rows = []
 
@@ -45,9 +53,39 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
         rows_ws3 = []
 
+        if has_custom_range and active_sheets:
+            from helper.sap_connection import get_sap_connection_for_session
+            hana_conn_cr, tunnel_cr, schema_cr = get_sap_connection_for_session(conn, session_id)
+            if hana_conn_cr:
+                try:
+                    h_cur_cr = hana_conn_cr.cursor()
+                    ym_cr = custom_period_info["cache_key"]
+                    sel_d_cr = custom_period_info["day_date"]
+                    if "s1" in active_sheets:
+                        from controllers.domestic_sales_value_achievement_controller import query_domestic_sales_value_achievement_hana
+                        rows = query_domestic_sales_value_achievement_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
+                    if "s2" in active_sheets:
+                        from controllers.sales_numbers_report_controller import query_sales_numbers_hana
+                        rows_ws1 = query_sales_numbers_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
+                    if "s3" in active_sheets:
+                        from controllers.sales_report_by_values_controller import query_sales_report_by_values_hana
+                        rows_ws2 = query_sales_report_by_values_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
+                    if "s4" in active_sheets:
+                        from controllers.sales_summary_no_values_controller import query_sales_summary_in_no_and_values_hana
+                        rows_ws3 = query_sales_summary_in_no_and_values_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
+                    h_cur_cr.close()
+                except Exception as e_cr:
+                    print(f"[Excel Export] Custom range HANA query error: {e_cr}", flush=True)
+                finally:
+                    try: hana_conn_cr.close()
+                    except Exception: pass
+                    if tunnel_cr:
+                        try: tunnel_cr.stop()
+                        except Exception: pass
+
         # Load directly from synced MySQL tables first (fast, reliable, no slow HANA query)
         ym_str = f"{year}{str(month).zfill(2)}"
-        if cursor:
+        if cursor and not has_custom_range:
             try:
                 cursor.execute("SELECT * FROM sales_summary_domestic_sales_value_achievement WHERE `session_id`=%s AND `year_month`=%s ORDER BY id ASC", (session_id, ym_str))
                 c_rows = cursor.fetchall()
@@ -1752,44 +1790,45 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
 
         try:
-
-            current_max_row = ws.max_row
-
-            
-
-            current_max_row += 2
-
-            copy_sheet_vertically(ws2, ws, current_max_row)
-
-            current_max_row = ws.max_row
-
-            
-
-            current_max_row += 2
-
-            copy_sheet_vertically(ws1, ws, current_max_row)
-
-            current_max_row = ws.max_row
-
-            
-
-            current_max_row += 2
-
-            copy_sheet_vertically(ws3, ws, current_max_row)
-
-            
-
-            # Remove old sheets
-
-            wb.remove(ws1)
-
-            wb.remove(ws2)
-
-            wb.remove(ws3)
-
-            
-
-            ws.title = "Summary Revised"
+            if active_sheets:
+                if "s1" in active_sheets:
+                    current_max_row = ws.max_row
+                    if "s3" in active_sheets:
+                        current_max_row += 2
+                        copy_sheet_vertically(ws2, ws, current_max_row)
+                        current_max_row = ws.max_row
+                    if "s2" in active_sheets:
+                        current_max_row += 2
+                        copy_sheet_vertically(ws1, ws, current_max_row)
+                        current_max_row = ws.max_row
+                    if "s4" in active_sheets:
+                        current_max_row += 2
+                        copy_sheet_vertically(ws3, ws, current_max_row)
+                    wb.remove(ws1)
+                    wb.remove(ws2)
+                    wb.remove(ws3)
+                    ws.title = "Summary Revised"
+                else:
+                    summary_ws = wb.create_sheet("Summary Revised")
+                    sheet_order = [("s3", ws2), ("s2", ws1), ("s4", ws3)]
+                    first_copied = True
+                    for s_key, src_ws in sheet_order:
+                        if s_key in active_sheets:
+                            start_r = 1 if first_copied else (summary_ws.max_row + 2)
+                            copy_sheet_vertically(src_ws, summary_ws, start_r)
+                            first_copied = False
+                    wb.remove(ws)
+                    wb.remove(ws1)
+                    wb.remove(ws2)
+                    wb.remove(ws3)
+            else:
+                wb.remove(ws1)
+                wb.remove(ws2)
+                wb.remove(ws3)
+                if include_day_wise:
+                    wb.remove(ws)
+                else:
+                    ws.title = "Summary Revised"
 
         except Exception as e:
 
@@ -1797,11 +1836,12 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
 
                 f.write(f"Error merging sheets: {traceback.format_exc()}\n")
 
-        # Build Day-wise comparison sheet as requested in MOM (30.11.2026)
-        try:
-            build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day)
-        except Exception as e_day:
-            print(f"[Excel Export] Warning: failed to build day-wise comparison sheet: {e_day}", flush=True)
+        # Build Day-wise comparison sheet when enabled
+        if include_day_wise:
+            try:
+                build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, start_date=start_date, end_date=end_date)
+            except Exception as e_day:
+                print(f"[Excel Export] Warning: failed to build day-wise comparison sheet: {e_day}", flush=True)
 
         import os
 
@@ -1830,16 +1870,17 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
             cursor.close()
 
 
-def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
+def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, start_date=None, end_date=None):
     """
-    Builds the 'Day-wise Comparison' worksheet comparing current month's sales
-    with the same month's sales from last year day-by-day.
+    Builds the 'Day-wise Comparison' worksheet comparing current period's sales
+    with the same period from last year day-by-day.
     Strictly follows MOM (30.11.2026):
       - Segment: 10 (Replacement) and 50 (Export)
       - Division / SPART: 10 and 20
       - Country: IN, NP, BT
     """
     import calendar
+    import datetime
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
 
@@ -1849,18 +1890,45 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
     except Exception:
         pass
 
-    num_days_curr = calendar.monthrange(year, month)[1]
-    prev_year = year - 1
-    num_days_prev = calendar.monthrange(prev_year, month)[1]
-    max_days = max(num_days_curr, num_days_prev)
+    custom_range = bool(start_date and end_date)
+    if custom_range:
+        s_dt = datetime.datetime.strptime(str(start_date), "%Y-%m-%d").date()
+        e_dt = datetime.datetime.strptime(str(end_date), "%Y-%m-%d").date()
+        if e_dt < s_dt:
+            s_dt, e_dt = e_dt, s_dt
 
-    curr_start = f"{year}-{str(month).zfill(2)}-01"
-    curr_end = f"{year}-{str(month).zfill(2)}-{str(num_days_curr).zfill(2)}"
-    prev_start = f"{prev_year}-{str(month).zfill(2)}-01"
-    prev_end = f"{prev_year}-{str(month).zfill(2)}-{str(num_days_prev).zfill(2)}"
+        def _shift_year(d, delta_years):
+            try:
+                return d.replace(year=d.year + delta_years)
+            except ValueError:
+                return d.replace(year=d.year + delta_years, day=28)
 
-    daily_curr = {d: 0.0 for d in range(1, max_days + 1)}
-    daily_prev = {d: 0.0 for d in range(1, max_days + 1)}
+        prev_s_dt = _shift_year(s_dt, -1)
+        prev_e_dt = _shift_year(e_dt, -1)
+        curr_start = s_dt.strftime("%Y-%m-%d")
+        curr_end = e_dt.strftime("%Y-%m-%d")
+        prev_start = prev_s_dt.strftime("%Y-%m-%d")
+        prev_end = prev_e_dt.strftime("%Y-%m-%d")
+        total_days = (e_dt - s_dt).days + 1
+        prev_year = prev_s_dt.year
+        curr_year_label = f"{s_dt.year}" if s_dt.year == e_dt.year else f"{s_dt.year}-{e_dt.year}"
+        prev_year_label = f"{prev_s_dt.year}" if prev_s_dt.year == prev_e_dt.year else f"{prev_s_dt.year}-{prev_e_dt.year}"
+        by_date = {}
+    else:
+        num_days_curr = calendar.monthrange(year, month)[1]
+        prev_year = year - 1
+        num_days_prev = calendar.monthrange(prev_year, month)[1]
+        max_days = max(num_days_curr, num_days_prev)
+
+        curr_start = f"{year}-{str(month).zfill(2)}-01"
+        curr_end = f"{year}-{str(month).zfill(2)}-{str(num_days_curr).zfill(2)}"
+        prev_start = f"{prev_year}-{str(month).zfill(2)}-01"
+        prev_end = f"{prev_year}-{str(month).zfill(2)}-{str(num_days_prev).zfill(2)}"
+        curr_year_label = f"{year}"
+        prev_year_label = f"{prev_year}"
+
+        daily_curr = {d: 0.0 for d in range(1, max_days + 1)}
+        daily_prev = {d: 0.0 for d in range(1, max_days + 1)}
 
     hana_conn = None
     tunnel = None
@@ -1869,11 +1937,7 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
         hana_conn, tunnel, schema = get_sap_connection_for_session(conn, session_id)
         if hana_conn:
             cur_h = hana_conn.cursor()
-            day_query = f"""
-                SELECT 
-                    DAYOFMONTH(s."invoice_date") AS "Day",
-                    SUM(CASE WHEN s."invoice_date" >= TO_DATE('{curr_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{curr_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Curr_Daily",
-                    SUM(CASE WHEN s."invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Prev_Daily"
+            base_union = f"""
                 FROM (
                     SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel"
                     FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
@@ -1901,22 +1965,42 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
                     ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
                 WHERE COALESCE(cm."KLABC", '') <> 'X'
                   AND (
-                      (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
-                      OR
-                      (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+                      s."distribution_channel" IN ('10', 10)
+                      OR (s."distribution_channel" IN ('50', 50) AND TRIM(cm."COUNC") IN ('NP', 'BT'))
                   )
-                GROUP BY DAYOFMONTH(s."invoice_date")
-                ORDER BY "Day" ASC
             """
-            cur_h.execute(day_query)
-            for r in cur_h.fetchall():
-                d_num = int(r[0])
-                c_val = float(r[1] or 0.0)
-                p_val = float(r[2] or 0.0)
-                if d_num in daily_curr:
-                    daily_curr[d_num] = round(c_val, 2)
-                if d_num in daily_prev:
-                    daily_prev[d_num] = round(p_val, 2)
+            if custom_range:
+                day_query = f"""
+                    SELECT 
+                        TO_VARCHAR(s."invoice_date", 'YYYY-MM-DD') AS "InvDate",
+                        SUM(COALESCE(s."ndp_value", 0)) / 10000000.0 AS "DailyVal"
+                    {base_union}
+                    GROUP BY TO_VARCHAR(s."invoice_date", 'YYYY-MM-DD')
+                    ORDER BY "InvDate" ASC
+                """
+                cur_h.execute(day_query)
+                for r in cur_h.fetchall():
+                    if r[0]:
+                        by_date[str(r[0])[:10]] = round(float(r[1] or 0.0), 2)
+            else:
+                day_query = f"""
+                    SELECT 
+                        DAYOFMONTH(s."invoice_date") AS "Day",
+                        SUM(CASE WHEN s."invoice_date" >= TO_DATE('{curr_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{curr_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Curr_Daily",
+                        SUM(CASE WHEN s."invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND s."invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD') THEN COALESCE(s."ndp_value", 0) ELSE 0 END) / 10000000.0 AS "Prev_Daily"
+                    {base_union}
+                    GROUP BY DAYOFMONTH(s."invoice_date")
+                    ORDER BY "Day" ASC
+                """
+                cur_h.execute(day_query)
+                for r in cur_h.fetchall():
+                    d_num = int(r[0])
+                    c_val = float(r[1] or 0.0)
+                    p_val = float(r[2] or 0.0)
+                    if d_num in daily_curr:
+                        daily_curr[d_num] = round(c_val, 2)
+                    if d_num in daily_prev:
+                        daily_prev[d_num] = round(p_val, 2)
             cur_h.close()
     except Exception as e_h:
         print(f"[Day-Wise Export] Note on HANA daily query: {e_h}", flush=True)
@@ -1953,18 +2037,21 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
 
     ws_day['A1'] = "REPLACEMENT SALES - DAY-WISE COMPARISON REPORT"
     ws_day['A1'].font = font_title
-    month_name = calendar.month_name[month]
-    ws_day['A2'] = f"Month: {month_name} {prev_year} vs {month_name} {year} | Replacement (Div 10 & 20, Seg 10 & 50) | Values in ₹ Crores"
+    if custom_range:
+        ws_day['A2'] = f"Period: {curr_start} to {curr_end} vs {prev_start} to {prev_end} | Replacement (Div 10 & 20, Seg 10 & 50) | Values in ₹ Crores"
+    else:
+        month_name = calendar.month_name[month]
+        ws_day['A2'] = f"Month: {month_name} {prev_year} vs {month_name} {year} | Replacement (Div 10 & 20, Seg 10 & 50) | Values in ₹ Crores"
     ws_day['A2'].font = font_sub
 
     headers = [
         "Day",
-        f"Date ({prev_year})",
-        f"Daily Sales {prev_year} (₹ Cr)",
-        f"MTD Sales {prev_year} (₹ Cr)",
-        f"Date ({year})",
-        f"Daily Sales {year} (₹ Cr)",
-        f"MTD Sales {year} (₹ Cr)",
+        f"Date ({prev_year_label})",
+        f"Daily Sales {prev_year_label} (₹ Cr)",
+        f"MTD Sales {prev_year_label} (₹ Cr)",
+        f"Date ({curr_year_label})",
+        f"Daily Sales {curr_year_label} (₹ Cr)",
+        f"MTD Sales {curr_year_label} (₹ Cr)",
         "Daily Growth %",
         "MTD Growth %"
     ]
@@ -1972,9 +2059,9 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
         cell = ws_day.cell(row=4, column=col_idx, value=h_text)
         cell.font = font_hdr
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-        if f"{year}" in h_text and "Sales" in h_text:
+        if f"{curr_year_label}" in h_text and "Sales" in h_text:
             cell.fill = curr_hdr_fill
-        elif f"{prev_year}" in h_text and "Sales" in h_text:
+        elif f"{prev_year_label}" in h_text and "Sales" in h_text:
             cell.fill = prev_hdr_fill
         else:
             cell.fill = navy_fill
@@ -1985,20 +2072,29 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
     cum_prev = 0.0
     row_cursor = 5
 
-    for d in range(1, max_days + 1):
-        c_val = daily_curr.get(d, 0.0)
-        p_val = daily_prev.get(d, 0.0)
+    loop_count = total_days if custom_range else max_days
+    for idx in range(1, loop_count + 1):
+        if custom_range:
+            d_curr = s_dt + datetime.timedelta(days=idx - 1)
+            d_prev = prev_s_dt + datetime.timedelta(days=idx - 1)
+            c_val = by_date.get(d_curr.strftime("%Y-%m-%d"), 0.0)
+            p_val = by_date.get(d_prev.strftime("%Y-%m-%d"), 0.0)
+            dt_curr_str = d_curr.strftime("%d-%b-%Y")
+            dt_prev_str = d_prev.strftime("%d-%b-%Y")
+        else:
+            c_val = daily_curr.get(idx, 0.0)
+            p_val = daily_prev.get(idx, 0.0)
+            dt_curr_str = f"{str(idx).zfill(2)}-{month_name[:3]}-{year}" if idx <= num_days_curr else "-"
+            dt_prev_str = f"{str(idx).zfill(2)}-{month_name[:3]}-{prev_year}" if idx <= num_days_prev else "-"
+
         cum_curr += c_val
         cum_prev += p_val
 
         d_growth = round(((c_val - p_val) * 100.0 / p_val), 2) if p_val > 0 else (100.0 if c_val > 0 else 0.0)
         m_growth = round(((cum_curr - cum_prev) * 100.0 / cum_prev), 2) if cum_prev > 0 else (100.0 if cum_curr > 0 else 0.0)
 
-        dt_curr_str = f"{str(d).zfill(2)}-{month_name[:3]}-{year}" if d <= num_days_curr else "-"
-        dt_prev_str = f"{str(d).zfill(2)}-{month_name[:3]}-{prev_year}" if d <= num_days_prev else "-"
-
         row_vals = [
-            f"Day {d}",
+            f"Day {idx}",
             dt_prev_str,
             round(p_val, 2),
             round(cum_prev, 2),
@@ -2009,7 +2105,7 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
             f"{m_growth:+.2f}%" if (cum_curr > 0 or cum_prev > 0) else "0.00%"
         ]
 
-        is_zebra = (d % 2 == 0)
+        is_zebra = (idx % 2 == 0)
         for col_idx, val in enumerate(row_vals, 1):
             cell = ws_day.cell(row=row_cursor, column=col_idx, value=val)
             cell.font = font_data
