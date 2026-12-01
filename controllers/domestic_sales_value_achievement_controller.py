@@ -392,6 +392,9 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
     (
         SELECT
             CASE
+                WHEN UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%NEPAL%'
+                  OR UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%BHUTAN%'
+                THEN 'Export (Nepal & Bhutan)'
                 WHEN (
                     TRIM(COALESCE(T."CAT_CODE", C."CAT_CODE", '')) IN ('B1', 'H1', 'S1')
                     OR UPPER(TRIM(COALESCE(C."CAT_DESC", ''))) IN ('MOTOR', '3WH', 'SCOOTER', '3W', 'MOTORCYCLE')
@@ -411,6 +414,15 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
         LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" C
             ON TRIM(T."CAT_CODE") = TRIM(C."CAT_CODE")
 
+        LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm
+            ON TRIM(T."TERR_CODE") = TRIM(tm."BZIRK")
+
+        LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm
+            ON TRIM(tm."REGIO") = TRIM(rm."region_code")
+
+        LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm
+            ON zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), ''))
+
         CROSS JOIN DATE_PARAMS D
 
         WHERE
@@ -418,6 +430,9 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
 
         GROUP BY
             CASE
+                WHEN UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%NEPAL%'
+                  OR UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%BHUTAN%'
+                THEN 'Export (Nepal & Bhutan)'
                 WHEN (
                     TRIM(COALESCE(T."CAT_CODE", C."CAT_CODE", '')) IN ('B1', 'H1', 'S1')
                     OR UPPER(TRIM(COALESCE(C."CAT_DESC", ''))) IN ('MOTOR', '3WH', 'SCOOTER', '3W', 'MOTORCYCLE')
