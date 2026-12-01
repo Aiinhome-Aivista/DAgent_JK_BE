@@ -265,7 +265,8 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
             s."qty",
             s."distribution_channel",
             s."dealer_code",
-            s."SKU"
+            s."SKU",
+            s."LAND1"
         FROM SALES_BASE s
     ),
 

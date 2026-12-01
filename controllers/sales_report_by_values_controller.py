@@ -277,7 +277,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             s."invoice_value",
             s."distribution_channel",
             s."dealer_code",
-            s."SKU"
+            s."SKU",
+            s."LAND1"
         FROM SALES_BASE s
     ),
 

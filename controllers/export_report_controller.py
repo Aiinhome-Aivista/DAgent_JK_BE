@@ -1939,7 +1939,7 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
             cur_h = hana_conn.cursor()
             base_union = f"""
                 FROM (
-                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel", "LAND1"
                     FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
                     WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
                       AND "SPART" IN ('10', '20')
@@ -1950,7 +1950,7 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                           ("invoice_date" >= TO_DATE('{prev_start}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{prev_end}', 'YYYY-MM-DD'))
                       )
                     UNION ALL
-                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel", "LAND1"
                     FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
                     WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
                       AND "SPART" IN ('10', '20')

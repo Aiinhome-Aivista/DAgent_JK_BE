@@ -319,7 +319,8 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             s."distribution_channel",
             s."SPART",
             s."dealer_code",
-            s."SKU"
+            s."SKU",
+            s."LAND1"
         FROM SALES_BASE s
     ),
 
