@@ -4526,7 +4526,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     SELECT "invoice_date", "ndp_value", "SKU", "distribution_channel", "indicator_cancel"
                     FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
                 ) s
-                LEFT JOIN "{user_db}"."ZIVR_SKUMaster_01_TR" sku ON s."SKU" = sku."SKU"
+                LEFT JOIN "{user_db}"."ZIVR_SKUMaster_01_TR" sku ON TRIM(s."SKU") = TRIM(sku."MATNR")
                 WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
                   AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
                 GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), sku."TYRE_TYPE"
@@ -4548,7 +4548,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 SELECT
                     YEAR(s."invoice_date") AS YR,
                     MONTH(s."invoice_date") AS MO,
-                    COALESCE(NULLIF(TRIM(rm."NAME"), ''), NULLIF(TRIM(rm."P_REGION"), ''), 'JAIPUR') AS REGION_NAME,
+                    COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'JAIPUR') AS REGION_NAME,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)) / 10000000, 2) AS TOTAL_REV
                 FROM (
                     SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "indicator_cancel"
@@ -4558,11 +4558,13 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "indicator_cancel"
                     FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
                 ) s
-                LEFT JOIN "{user_db}"."ZIVF_CustomerMaster_01_TR" cm ON s."dealer_code" = cm."KUNNR"
-                LEFT JOIN "{user_db}"."ZIVF_RegionMaster_01_TR" rm ON cm."P_REGION" = rm."P_REGION"
+                INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0')
+                LEFT JOIN "{user_db}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+                LEFT JOIN "{user_db}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
                 WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
                   AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), rm."NAME", rm."P_REGION"
+                  AND COALESCE(cm."KLABC", '') <> 'X'
+                GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), rm."region_name", rm."region_code"
                 ORDER BY YR DESC, MO ASC, TOTAL_REV DESC
             """
             try:

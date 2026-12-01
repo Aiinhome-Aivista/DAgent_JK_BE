@@ -176,8 +176,20 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         tgt_ym_list = ", ".join(f"'{ym}'" for ym in period_info.get("target_ymonths", [year_month]))
         target_where = f'(CAST(tgt."YMONTH" AS VARCHAR) IN ({tgt_ym_list}) OR tgt."YMONTH" IN ({tgt_ym_list}))'
     else:
-        curr_yr = int(year_month[:4])
-        curr_mo = int(year_month[4:6])
+        ym_str = str(year_month or "").strip()
+        if len(ym_str) >= 6 and ym_str[:6].isdigit():
+            curr_yr = int(ym_str[:4])
+            curr_mo = int(ym_str[4:6])
+        elif ym_str.startswith("r_") and len(ym_str) >= 10 and ym_str[2:10].isdigit():
+            curr_yr = int(ym_str[2:6])
+            curr_mo = int(ym_str[6:8])
+        elif selected_date and len(str(selected_date)) >= 7 and str(selected_date)[:4].isdigit():
+            parts_d = str(selected_date).split("-")
+            curr_yr = int(parts_d[0])
+            curr_mo = int(parts_d[1])
+        else:
+            now_dt = datetime.now()
+            curr_yr, curr_mo = now_dt.year, now_dt.month
         prev_yr = curr_yr - 1
 
         last_day_curr = calendar.monthrange(curr_yr, curr_mo)[1]
@@ -261,6 +273,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         SELECT
             s."invoice_date",
             s."invoice_value",
+            s."distribution_channel",
             s."dealer_code",
             s."SKU"
         FROM SALES_BASE s

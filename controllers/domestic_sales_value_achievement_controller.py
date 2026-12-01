@@ -671,7 +671,7 @@ def save_data_to_table(mysql_conn, session_id: str, year_month: str, selected_da
         return False
 
 
-def fetch_zone_wise_domestic_achievement(mysql_conn, session_id: str, year_month: str, hana_conn=None, schema="SAP_S4", selected_date=None):
+def fetch_zone_wise_domestic_achievement(mysql_conn, session_id: str, year_month: str, hana_conn=None, schema="SAP_S4", selected_date=None, period_info=None):
     """
     Fetches dynamic zone-wise sales achievement metrics from `sales_summary_sales_report_by_values` cache table
     or computes via HANA if cache not present.
@@ -754,7 +754,9 @@ def fetch_zone_wise_domestic_achievement(mysql_conn, session_id: str, year_month
         try:
             from controllers.sales_report_by_values_controller import query_sales_report_by_values_hana
             h_cur = hana_conn.cursor()
-            hana_res = query_sales_report_by_values_hana(h_cur, schema, year_month, selected_date or f"{year_month[:4]}-{year_month[4:6]}-01")
+            ym_str = str(year_month or "")
+            fallback_date = f"{ym_str[:4]}-{ym_str[4:6]}-01" if len(ym_str) >= 6 and ym_str[:6].isdigit() else datetime.now().strftime("%Y-%m-%d")
+            hana_res = query_sales_report_by_values_hana(h_cur, schema, year_month, selected_date or fallback_date, period_info=period_info)
             h_cur.close()
             if hana_res:
                 for r in hana_res:
@@ -872,7 +874,7 @@ def get_domestic_sales_value_achievement_controller(get_db_connection):
             cached = get_cached_data(mysql_conn, effective_session, year_month)
             if cached and cached.get("data"):
                 zone_data = fetch_zone_wise_domestic_achievement(
-                    mysql_conn, effective_session, year_month, hana_conn, schema, selected_date
+                    mysql_conn, effective_session, year_month, hana_conn, schema, selected_date, period_info=period_info
                 )
                 return jsonify({
                     "status": "success",
@@ -927,7 +929,7 @@ def get_domestic_sales_value_achievement_controller(get_db_connection):
             save_data_to_table(mysql_conn, effective_session, year_month, selected_date, rows)
 
         zone_data = fetch_zone_wise_domestic_achievement(
-            mysql_conn, effective_session, year_month, hana_conn, schema, selected_date
+            mysql_conn, effective_session, year_month, hana_conn, schema, selected_date, period_info=period_info
         )
 
         return jsonify({
