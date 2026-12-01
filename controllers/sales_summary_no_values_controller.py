@@ -1096,7 +1096,17 @@ def bulk_sync_sales_summary_no_values(mysql_conn, session_id, user_id=None):
                 sel_date = f"{curr_year}-{str(mo).zfill(2)}-{str(ld).zfill(2)}"
 
             try:
-                res = query_sales_summary_no_values_hana(h_cur, schema, ym, sel_date)
+                from helper.period_filter_helper import parse_period_args
+                p_info = parse_period_args(
+                    {"year": curr_year, "month": mo},
+                    default_year=curr_year,
+                    default_month=det_month,
+                    default_day=det_day,
+                    hana_cursor=h_cur,
+                    schema=schema
+                )
+                sel_date = p_info.get("day_date", sel_date)
+                res = query_sales_summary_no_values_hana(h_cur, schema, ym, sel_date, period_info=p_info)
                 if res:
                     save_data_to_table(mysql_conn, effective_session, ym, sel_date, res)
             except Exception as e:

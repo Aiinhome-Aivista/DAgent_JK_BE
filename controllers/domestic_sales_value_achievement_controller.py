@@ -1024,7 +1024,17 @@ def bulk_sync_domestic_sales_value_achievement(mysql_conn, session_id: str, user
                         last_d = calendar.monthrange(yr, mo_num)[1]
                         sel_date = f"{yr}-{str(mo_num).zfill(2)}-{str(last_d).zfill(2)}"
 
-                    rows = query_domestic_sales_value_achievement_hana(h_cur, schema, ym, sel_date)
+                    from helper.period_filter_helper import parse_period_args
+                    p_info = parse_period_args(
+                        {"year": yr, "month": mo_num},
+                        default_year=det_year,
+                        default_month=det_month,
+                        default_day=det_day,
+                        hana_cursor=h_cur,
+                        schema=schema
+                    )
+                    sel_date = p_info.get("day_date", sel_date)
+                    rows = query_domestic_sales_value_achievement_hana(h_cur, schema, ym, sel_date, period_info=p_info)
                     if rows:
                         save_data_to_table(mysql_conn, session_id, ym, sel_date, rows)
                 except Exception as e_m:

@@ -796,7 +796,17 @@ def bulk_sync_sales_numbers_report(mysql_conn, session_id: str, user_id=None):
                 sel_date = f"{detected_year}-{str(m_no).zfill(2)}-{str(last_d).zfill(2)}"
 
             try:
-                rows = query_sales_numbers_hana(h_cur, schema, ym, sel_date)
+                from helper.period_filter_helper import parse_period_args
+                p_info = parse_period_args(
+                    {"year": detected_year, "month": m_no},
+                    default_year=detected_year,
+                    default_month=detected_month,
+                    default_day=detected_day,
+                    hana_cursor=h_cur,
+                    schema=schema
+                )
+                sel_date = p_info.get("day_date", sel_date)
+                rows = query_sales_numbers_hana(h_cur, schema, ym, sel_date, period_info=p_info)
                 if rows:
                     save_data_to_table(mysql_conn, session_id, ym, sel_date, rows)
             except Exception as e:
