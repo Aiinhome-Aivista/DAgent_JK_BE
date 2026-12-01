@@ -1965,8 +1965,8 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                     ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
                 WHERE COALESCE(cm."KLABC", '') <> 'X'
                   AND (
-                      s."distribution_channel" IN ('10', 10)
-                      OR (s."distribution_channel" IN ('50', 50) AND TRIM(cm."COUNC") IN ('NP', 'BT'))
+                      (s."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                      OR (s."distribution_channel" IN ('50', 50) AND TRIM(s."LAND1") IN ('NP', 'BT'))
                   )
             """
             if custom_range:

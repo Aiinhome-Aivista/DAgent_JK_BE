@@ -273,7 +273,8 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             "invoice_number",
             "plant",
             "FKART",
-            "indicator_cancel"
+            "indicator_cancel",
+            "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
@@ -296,7 +297,8 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             "invoice_number",
             "plant",
             "FKART",
-            "indicator_cancel"
+            "indicator_cancel",
+            "LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
@@ -388,9 +390,9 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
             ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
         WHERE (cm."KLABC" IS NULL OR UPPER(TRIM(cm."KLABC")) <> 'X')
           AND (
-              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(S."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
               OR
-              (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+              (S."distribution_channel" IN ('50', 50) AND S."LAND1" IN ('NP', 'BT'))
           )
     ),
 

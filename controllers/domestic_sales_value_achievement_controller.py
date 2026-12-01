@@ -244,7 +244,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "invoice_number",
             "plant",
             "FKART",
-            "indicator_cancel"
+            "indicator_cancel",
+            "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
@@ -264,7 +265,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             cs."invoice_number",
             cs."plant",
             cs."FKART",
-            cs."indicator_cancel"
+            cs."indicator_cancel",
+            cs."LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
         CROSS JOIN BOUNDARY B
         WHERE (cs."distribution_channel" IN ('10', '50') OR cs."distribution_channel" IN (10, 50))

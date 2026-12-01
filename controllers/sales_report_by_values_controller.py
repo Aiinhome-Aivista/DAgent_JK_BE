@@ -232,7 +232,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "invoice_number",
             "plant",
             "FKART",
-            "indicator_cancel"
+            "indicator_cancel",
+            "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
@@ -255,7 +256,8 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "invoice_number",
             "plant",
             "FKART",
-            "indicator_cancel"
+            "indicator_cancel",
+            "LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
         CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
@@ -315,9 +317,9 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             ON zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), ''))
         WHERE COALESCE(cm."KLABC", '') <> 'X'
           AND (
-              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(S."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
               OR
-              (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+              (S."distribution_channel" IN ('50', 50) AND S."LAND1" IN ('NP', 'BT'))
           )
           AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
     ),
