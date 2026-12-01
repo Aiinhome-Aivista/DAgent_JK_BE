@@ -143,6 +143,8 @@ def parse_period_args(
             e_str = e_dt.strftime("%d %b %Y")
             e_str_prev = f"{e_dt.strftime('%d %b')} {s_dt.year - 1}"
 
+            eff_month = int(rep_months[-1][4:6]) if rep_months else e_dt.month
+
             return {
                 "mode": "date_range",
                 "curr_from": curr_from,
@@ -154,8 +156,8 @@ def parse_period_args(
                 "day_date": day_date,
                 "target_ymonths": t_ymonths,
                 "cache_key": cache_key,
-                "selected_month": s_dt.month,
-                "selected_months": [s_dt.month],
+                "selected_month": eff_month,
+                "selected_months": [eff_month],
                 "year": s_dt.year,
                 "start_date": curr_from,
                 "end_date": curr_to,
