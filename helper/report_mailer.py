@@ -444,7 +444,11 @@ def send_report_email(to_email, attachment_paths, recipient_name="", summary_htm
         msg = MIMEMultipart()
         msg["From"] = from_email
         msg["To"] = to_email
-        msg["Subject"] = f"Automated Scheduled Report - Visual Analytics"
+        msg["Subject"] = (
+            "Replacement Sale - Automated Scheduled Report"
+            if summary_html
+            else "Automated Scheduled Report - Visual Analytics"
+        )
 
         body = build_html_table(report_name="Dashboard Report", data=[], recipient_name=recipient_name, summary_html=summary_html)
         msg.attach(MIMEText(body, "html", "utf-8"))
@@ -667,12 +671,19 @@ def check_and_send_scheduled_reports():
                 print(f"[Mailer] No attachments generated for {schedule['email']}, skipping email.", flush=True)
                 continue
 
-            # 2. Send the Email (Summary removed from email body as requested; full summary is inside the PDF)
+            excel_body_html = ""
+            if excel_path and os.path.exists(excel_path):
+                try:
+                    excel_body_html = _excel_to_email_html(excel_path)
+                except Exception as e_html:
+                    print(f"[Mailer] Could not build HTML tables from Excel: {e_html}", flush=True)
+
+            # 2. Send the Email (Excel sheets rendered in body + PDF & Excel as attachments)
             send_report_email(
                 to_email=schedule['email'],
                 attachment_paths=attachments,
                 recipient_name=schedule['name'],
-                summary_html=""
+                summary_html=excel_body_html
             )
             
             # 3. Cleanup temp files
@@ -686,3 +697,115 @@ def check_and_send_scheduled_reports():
     finally:
         if 'cursor' in locals(): cursor.close()
         if 'conn' in locals(): conn.close()
+
+
+def _excel_to_email_html(excel_path: str) -> str:
+    """
+    Converts all worksheets in the generated Excel workbook into Outlook Desktop,
+    Gmail, Webmail, and Mobile compatible HTML tables with inline styles.
+    """
+    import html as html_lib
+    import openpyxl
+
+    wb = openpyxl.load_workbook(excel_path, data_only=True)
+    sections = []
+
+    for sheet_name in wb.sheetnames:
+        ws = wb[sheet_name]
+        if ws.max_row < 1 or ws.max_column < 1:
+            continue
+
+        merged_top_left = {}
+        merged_skip = set()
+        for rng in ws.merged_cells.ranges:
+            merged_top_left[(rng.min_row, rng.min_col)] = (
+                rng.max_row - rng.min_row + 1,
+                rng.max_col - rng.min_col + 1,
+            )
+            for r in range(rng.min_row, rng.max_row + 1):
+                for c in range(rng.min_col, rng.max_col + 1):
+                    if (r, c) != (rng.min_row, rng.min_col):
+                        merged_skip.add((r, c))
+
+        rows_html = []
+        for r in range(1, ws.max_row + 1):
+            row_cells = []
+            has_any_val = False
+            for c in range(1, ws.max_column + 1):
+                if (r, c) in merged_skip:
+                    continue
+                cell = ws.cell(row=r, column=c)
+                val = cell.value
+                if val is not None and str(val).strip() != "":
+                    has_any_val = True
+
+                if isinstance(val, float):
+                    disp = f"{val:,.2f}"
+                elif val is None:
+                    disp = ""
+                else:
+                    disp = html_lib.escape(str(val)).replace("\n", "<br/>")
+
+                rs, cs = merged_top_left.get((r, c), (1, 1))
+                span_attrs = ""
+                if rs > 1:
+                    span_attrs += f' rowspan="{rs}"'
+                if cs > 1:
+                    span_attrs += f' colspan="{cs}"'
+
+                bg_hex = "#FFFFFF"
+                try:
+                    if cell.fill and cell.fill.fill_type == "solid" and cell.fill.start_color:
+                        rgb = str(cell.fill.start_color.rgb or "")
+                        if len(rgb) == 8 and rgb != "00000000":
+                            bg_hex = f"#{rgb[2:]}"
+                        elif len(rgb) == 6:
+                            bg_hex = f"#{rgb}"
+                except Exception:
+                    pass
+
+                font_bold = bool(cell.font and cell.font.bold)
+                font_color = "#1E293B"
+                try:
+                    if cell.font and cell.font.color and cell.font.color.rgb:
+                        frgb = str(cell.font.color.rgb)
+                        if len(frgb) == 8 and frgb not in ("00000000", "FF000000"):
+                            font_color = f"#{frgb[2:]}"
+                except Exception:
+                    pass
+
+                align = "left"
+                try:
+                    if cell.alignment and cell.alignment.horizontal:
+                        align = cell.alignment.horizontal
+                    elif isinstance(val, (int, float)):
+                        align = "right"
+                except Exception:
+                    pass
+
+                fw = "bold" if font_bold else "normal"
+                td_style = (
+                    f"border:1px solid #CBD5E1;padding:4px 6px;background-color:{bg_hex};"
+                    f"color:{font_color};font-weight:{fw};text-align:{align};"
+                    f"font-family:Calibri,Arial,sans-serif;font-size:11px;white-space:nowrap;"
+                )
+                row_cells.append(f'<td{span_attrs} style="{td_style}">{disp}</td>')
+
+            if has_any_val or r <= 3:
+                rows_html.append(f"<tr>{''.join(row_cells)}</tr>")
+
+        if rows_html:
+            safe_title = html_lib.escape(sheet_name)
+            sections.append(
+                f'<div style="margin:18px 0 8px 0;font-family:Calibri,Arial,sans-serif;'
+                f'font-size:13px;font-weight:bold;color:#0F172A;">{safe_title}</div>'
+                f'<div style="width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-bottom:16px;">'
+                f'<table cellpadding="4" cellspacing="0" border="1" '
+                f'style="border-collapse:collapse;mso-table-lspace:0pt;mso-table-rspace:0pt;'
+                f'width:100%;font-family:Calibri,Arial,sans-serif;font-size:11px;">'
+                f"{''.join(rows_html)}"
+                f"</table></div>"
+            )
+
+    wb.close()
+    return "".join(sections)

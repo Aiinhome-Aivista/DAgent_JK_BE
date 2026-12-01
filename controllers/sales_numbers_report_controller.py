@@ -860,13 +860,19 @@ def get_sales_numbers_report_controller(get_db_connection):
             except Exception as e:
                 print(f"[{TABLE_NAME}] HANA date detection error: {e}", flush=True)
 
+        _p_cur = hana_conn.cursor() if is_hana and hana_conn else None
         period_info = parse_period_args(
             request.args,
             detected_year=current_year,
             detected_month=detected_month,
             detected_day=detected_day,
-            master_months=master_months
+            master_months=master_months,
+            hana_cursor=_p_cur,
+            schema=schema
         )
+        if _p_cur:
+            try: _p_cur.close()
+            except Exception: pass
         year_month = period_info["cache_key"]
         selected_date = period_info["day_date"]
         selected_mo_num = period_info.get("selected_months", [detected_month])[0] if period_info.get("selected_months") else detected_month

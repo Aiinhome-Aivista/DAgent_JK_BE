@@ -844,7 +844,11 @@ def get_domestic_sales_value_achievement_controller(get_db_connection):
         # 3. Determine dynamic period parameters (Single Month, Multi-Month, Custom Date Range)
         req_params = request.get_json(silent=True) if request.is_json else request.args
         from helper.period_filter_helper import parse_period_args
-        period_info = parse_period_args(req_params, default_year=current_year, default_month=detected_month, default_day=detected_day)
+        _p_cur = hana_conn.cursor() if is_hana and hana_conn else None
+        period_info = parse_period_args(req_params, default_year=current_year, default_month=detected_month, default_day=detected_day, hana_cursor=_p_cur, schema=schema)
+        if _p_cur:
+            try: _p_cur.close()
+            except Exception: pass
 
         year_month = period_info["cache_key"]
         selected_date = period_info["day_date"]

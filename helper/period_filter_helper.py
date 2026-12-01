@@ -11,6 +11,51 @@ and building uniform SQL date conditions, meta headers, and cache keys across al
 import calendar
 from datetime import datetime, date
 
+_REP_MONTH_CACHE = {}
+
+def get_rep_month_bounds(hana_cursor, schema, rep_month_str):
+    """
+    Fetches (MIN(Date_), MAX(Date_)) from ZITR_DayAttribute_01_TR for a given REP_MONTH (e.g. '202611').
+    Cached in memory per (schema, rep_month_str) for speed.
+    """
+    if not hana_cursor or not schema or not rep_month_str:
+        return None, None
+    key = (str(schema), str(rep_month_str))
+    if key in _REP_MONTH_CACHE:
+        return _REP_MONTH_CACHE[key]
+    try:
+        hana_cursor.execute(
+            f'SELECT MIN("Date_"), MAX("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "REP_MONTH" = ?',
+            (str(rep_month_str),)
+        )
+        row = hana_cursor.fetchone()
+        if row and row[0] and row[1]:
+            s_str = str(row[0])[:10]
+            e_str = str(row[1])[:10]
+            _REP_MONTH_CACHE[key] = (s_str, e_str)
+            return s_str, e_str
+    except Exception:
+        pass
+    return None, None
+
+def get_rep_months_for_range(hana_cursor, schema, start_str, end_str):
+    """
+    Returns sorted distinct REP_MONTHs (e.g. ['202611']) spanned by [start_str, end_str]
+    from ZITR_DayAttribute_01_TR.
+    """
+    if not hana_cursor or not schema or not start_str or not end_str:
+        return []
+    try:
+        hana_cursor.execute(
+            f'SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" '
+            f'WHERE "Date_" BETWEEN TO_DATE(?, \'YYYY-MM-DD\') AND TO_DATE(?, \'YYYY-MM-DD\') '
+            f'AND "REP_MONTH" IS NOT NULL ORDER BY "REP_MONTH" ASC',
+            (str(start_str), str(end_str))
+        )
+        return [str(r[0]).strip() for r in hana_cursor.fetchall() if r and r[0]]
+    except Exception:
+        return []
+
 def parse_period_args(
     args_or_json,
     default_year=None,
@@ -20,6 +65,8 @@ def parse_period_args(
     detected_month=None,
     detected_day=None,
     master_months=None,
+    hana_cursor=None,
+    schema=None,
     **kwargs
 ):
     """
@@ -63,21 +110,32 @@ def parse_period_args(
             prev_from = (s_dt.replace(year=s_dt.year - 1)).strftime("%Y-%m-%d")
             prev_to = (e_dt.replace(year=e_dt.year - 1)).strftime("%Y-%m-%d")
 
-            # Full month boundaries in previous year for the 'Month' comparison
-            last_d_prev_month = calendar.monthrange(e_dt.year - 1, e_dt.month)[1]
-            prev_month_start = f"{s_dt.year - 1}-{s_dt.month:02d}-01"
-            prev_month_end = f"{e_dt.year - 1}-{e_dt.month:02d}-{last_d_prev_month:02d}"
-            day_date = curr_to
+            # Full month boundaries in previous year for the 'Month' comparison & Target YMONTHs via REP_MONTH
+            rep_months = get_rep_months_for_range(hana_cursor, schema, curr_from, curr_to)
+            if rep_months:
+                t_ymonths = rep_months
+                first_prev_ym = f"{int(rep_months[0][:4]) - 1}{rep_months[0][4:6]}"
+                last_prev_ym = f"{int(rep_months[-1][:4]) - 1}{rep_months[-1][4:6]}"
+                p_start, _ = get_rep_month_bounds(hana_cursor, schema, first_prev_ym)
+                _, p_end = get_rep_month_bounds(hana_cursor, schema, last_prev_ym)
+                last_d_prev_month = calendar.monthrange(e_dt.year - 1, e_dt.month)[1]
+                prev_month_start = p_start or f"{s_dt.year - 1}-{s_dt.month:02d}-01"
+                prev_month_end = p_end or f"{e_dt.year - 1}-{e_dt.month:02d}-{last_d_prev_month:02d}"
+            else:
+                last_d_prev_month = calendar.monthrange(e_dt.year - 1, e_dt.month)[1]
+                prev_month_start = f"{s_dt.year - 1}-{s_dt.month:02d}-01"
+                prev_month_end = f"{e_dt.year - 1}-{e_dt.month:02d}-{last_d_prev_month:02d}"
 
-            # Collect all distinct year-months spanned by the date range for Target aggregation
-            t_ymonths = []
-            tmp_yr, tmp_mo = s_dt.year, s_dt.month
-            while (tmp_yr < e_dt.year) or (tmp_yr == e_dt.year and tmp_mo <= e_dt.month):
-                t_ymonths.append(f"{tmp_yr}{tmp_mo:02d}")
-                tmp_mo += 1
-                if tmp_mo > 12:
-                    tmp_mo = 1
-                    tmp_yr += 1
+                # Collect all distinct year-months spanned by the date range for Target aggregation
+                t_ymonths = []
+                tmp_yr, tmp_mo = s_dt.year, s_dt.month
+                while (tmp_yr < e_dt.year) or (tmp_yr == e_dt.year and tmp_mo <= e_dt.month):
+                    t_ymonths.append(f"{tmp_yr}{tmp_mo:02d}")
+                    tmp_mo += 1
+                    if tmp_mo > 12:
+                        tmp_mo = 1
+                        tmp_yr += 1
+            day_date = curr_to
 
             cache_key = f"r_{s_dt.strftime('%Y%m%d')}_{e_dt.strftime('%Y%m%d')}"
 
@@ -163,21 +221,28 @@ def parse_period_args(
     # Single Month Mode
     if len(parsed_months) == 1:
         m_num = parsed_months[0]
+        ym_str = f"{cur_yr}{m_num:02d}"
+        prev_ym_str = f"{cur_yr - 1}{m_num:02d}"
         last_d = calendar.monthrange(cur_yr, m_num)[1]
         active_d = cur_d if m_num == cur_mo else last_d
         active_d = min(active_d, last_d)
 
-        curr_from = f"{cur_yr}-{m_num:02d}-01"
+        rep_curr_s, rep_curr_e = get_rep_month_bounds(hana_cursor, schema, ym_str)
+        rep_prev_s, rep_prev_e = get_rep_month_bounds(hana_cursor, schema, prev_ym_str)
+
+        curr_from = rep_curr_s or f"{cur_yr}-{m_num:02d}-01"
         curr_to = f"{cur_yr}-{m_num:02d}-{active_d:02d}"
+        if rep_curr_e and m_num != cur_mo:
+            curr_to = rep_curr_e
         
         last_d_prev = calendar.monthrange(cur_yr - 1, m_num)[1]
         active_d_prev = min(active_d, last_d_prev)
-        prev_from = f"{cur_yr - 1}-{m_num:02d}-01"
-        prev_month_end = f"{cur_yr - 1}-{m_num:02d}-{last_d_prev:02d}"
+        prev_from = rep_prev_s or f"{cur_yr - 1}-{m_num:02d}-01"
+        prev_month_end = rep_prev_e or f"{cur_yr - 1}-{m_num:02d}-{last_d_prev:02d}"
         prev_to = f"{cur_yr - 1}-{m_num:02d}-{active_d_prev:02d}"
-        day_date = f"{cur_yr}-{m_num:02d}-{active_d:02d}"
-
-        ym_str = f"{cur_yr}{m_num:02d}"
+        if rep_prev_e and m_num != cur_mo:
+            prev_to = rep_prev_e
+        day_date = curr_to
         m_abbr = calendar.month_abbr[m_num]
         prev_yr_2d = str(cur_yr - 1)[-2:]
         curr_yr_2d = str(cur_yr)[-2:]
@@ -218,15 +283,24 @@ def parse_period_args(
     active_d = cur_d if last_m == cur_mo else last_d
     active_d = min(active_d, last_d)
 
-    curr_from = f"{cur_yr}-{first_m:02d}-01"
+    rep_curr_s, _ = get_rep_month_bounds(hana_cursor, schema, f"{cur_yr}{first_m:02d}")
+    _, rep_curr_e = get_rep_month_bounds(hana_cursor, schema, f"{cur_yr}{last_m:02d}")
+    rep_prev_s, _ = get_rep_month_bounds(hana_cursor, schema, f"{cur_yr - 1}{first_m:02d}")
+    _, rep_prev_e = get_rep_month_bounds(hana_cursor, schema, f"{cur_yr - 1}{last_m:02d}")
+
+    curr_from = rep_curr_s or f"{cur_yr}-{first_m:02d}-01"
     curr_to = f"{cur_yr}-{last_m:02d}-{active_d:02d}"
+    if rep_curr_e and last_m != cur_mo:
+        curr_to = rep_curr_e
 
     last_d_prev = calendar.monthrange(cur_yr - 1, last_m)[1]
     active_d_prev = min(active_d, last_d_prev)
-    prev_from = f"{cur_yr - 1}-{first_m:02d}-01"
-    prev_month_end = f"{cur_yr - 1}-{last_m:02d}-{last_d_prev:02d}"
+    prev_from = rep_prev_s or f"{cur_yr - 1}-{first_m:02d}-01"
+    prev_month_end = rep_prev_e or f"{cur_yr - 1}-{last_m:02d}-{last_d_prev:02d}"
     prev_to = f"{cur_yr - 1}-{last_m:02d}-{active_d_prev:02d}"
-    day_date = f"{cur_yr}-{last_m:02d}-{active_d:02d}"
+    if rep_prev_e and last_m != cur_mo:
+        prev_to = rep_prev_e
+    day_date = curr_to
 
     t_ymonths = [f"{cur_yr}{m:02d}" for m in parsed_months]
     cache_key = f"m_{cur_yr}_{'_'.join(str(m) for m in parsed_months)}"

@@ -440,7 +440,11 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
    - Territory Master: ZIVF_TerritoryMaster_01_TR (columns UPPERCASE). Join on cm.BZIRK = tm.BZIRK. Territory Name is tm.NAME, Region code is tm.REGIO, Zone code is tm.P_ZONE.
    - Region Master: ZIVF_RegionMaster_MD_01 (columns LOWERCASE). Join on tm.REGIO = rm."region_code" or cm.REGIO = rm."region_code". Region Name is rm."region_name", Zone code is rm."zone_code".
    - Zone Master: ZIVF_ZoneMaster_01_TR (columns UPPERCASE). Join on rm."zone_code" = zm.P_ZONE or tm.P_ZONE = zm.P_ZONE. Zone Name is zm.NAME (NORTH, WEST, EAST, SOUTH, etc.).
-   - Date Master: ZITR_DayAttribute_01_TR. Join on fact."invoice_date" = da."Date_". Year-Month is da.YMONTH, Year is da.CAL_YEAR, Qtr is da.QTR.
+   - Date Master: ZITR_DayAttribute_01_TR. Join on fact."invoice_date" = da."Date_". When a user mentions a month (e.g. "November 2026", "Dec 2025"), ALWAYS filter using da."REP_MONTH" = 'YYYYMM' (e.g. '202611', '202512') instead of calendar month boundaries or da.YMONTH. Year is da.CAL_YEAR, Qtr is da.QTR.
+   - Standard Replacement Sales Filters (apply by default unless user explicitly asks for OEM/STU/DEF or all channels):
+     * fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') AND COALESCE(fact."indicator_cancel", '') <> 'X'
+     * Customer Master KLABC filter: COALESCE(cm.KLABC, '') <> 'X'
+     * Country Key (LAND1 on transactional table): ((fact."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(fact."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT')) OR (fact."distribution_channel" IN ('50', 50) AND fact."LAND1" IN ('NP', 'BT')))
    - Sales Plan & Target Rules (ZIVF_SD_Sales_Plan_Target_01_TR):
      * Target Value: Use SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)) AS target_sales_value (Target Value in ₹).
      * Target Quantity: Use SUM(COALESCE(NULLIF(tgt.REV_PLAN, 0), tgt.ORG_PLAN, 0)) AS target_sales_qty (Target Quantity in units).
@@ -1503,12 +1507,12 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
         - In actual_sales: JOIN SKUMaster sk ON fact."SKU" = sk.MATNR. Filter: (UPPER(sk.TYRE_TYPE) LIKE '%TBR%' OR UPPER(sk.TYRE_TP) LIKE '%TBR%' OR UPPER(sk.CONSTUCTION) LIKE '%TBR%').
 
      5. TIME PERIOD FILTERING:
-        - Specific Month (e.g. July 2026): in actual_sales filter fact."invoice_date" >= '2026-07-01' AND fact."invoice_date" < '2026-08-01'. In target_plans filter tgt.YMONTH = '202607'.
+        - Specific Month (e.g. July 2026): in actual_sales join "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_" and filter da."REP_MONTH" = '202607'. In target_plans filter tgt.YMONTH = '202607'.
         - Full Year (e.g. 2026): in actual_sales filter fact."invoice_date" >= '2026-01-01' AND fact."invoice_date" < '2027-01-01'. In target_plans filter tgt.YMONTH LIKE '2026%'.
         - Current Month: in actual_sales query ZPVF_SD_CurrentSales_01_TR. In target_plans filter current month YMONTH.
 
-   - YMONTH & DATE FILTERING HYGIENE:
-     * In "SAP_S4"."ZITR_DayAttribute_01_TR", da.YMONTH is a 6-digit string formatted as 'YYYYMM' (e.g. '202609', '202410').
+   - REP_MONTH & DATE FILTERING HYGIENE:
+     * In "SAP_S4"."ZITR_DayAttribute_01_TR", da."REP_MONTH" is a 6-digit string formatted as 'YYYYMM' (e.g. '202611', '202512'). Always use da."REP_MONTH" when the user specifies a month!
      * NEVER compare da.YMONTH = EXTRACT(MONTH FROM ...) because EXTRACT(MONTH) returns a single digit (1-12) while YMONTH is 6 digits!
      * For "current month", "last month", or "recent period", NEVER use CURRENT_DATE because historical datasets may end earlier. Instead, find the latest month dynamically:
        WHERE da.YMONTH = (SELECT MAX(sub_da.YMONTH) FROM "SAP_S4"."ZITR_DayAttribute_01_TR" sub_da WHERE sub_da."Date_" <= (SELECT MAX(sub_f."invoice_date") FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" sub_f))

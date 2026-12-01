@@ -1943,6 +1943,17 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
         hana_conn, tunnel, schema = get_sap_connection_for_session(conn, session_id)
         if hana_conn:
             cur_h = hana_conn.cursor()
+            if not custom_range:
+                try:
+                    from helper.period_filter_helper import get_rep_month_bounds
+                    rc_s, rc_e = get_rep_month_bounds(cur_h, schema, f"{year}{str(month).zfill(2)}")
+                    rp_s, rp_e = get_rep_month_bounds(cur_h, schema, f"{prev_year}{str(month).zfill(2)}")
+                    if rc_s and rc_e:
+                        curr_start, curr_end = rc_s, rc_e
+                    if rp_s and rp_e:
+                        prev_start, prev_end = rp_s, rp_e
+                except Exception:
+                    pass
             base_union = f"""
                 FROM (
                     SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel", "LAND1"
