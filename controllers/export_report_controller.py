@@ -41,9 +41,15 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
         if has_custom_range:
             from helper.period_filter_helper import parse_period_args
             custom_period_info = parse_period_args({"start_date": start_date, "end_date": end_date}, default_year=year, default_month=month, default_day=day)
-            year = custom_period_info["year"]
-            month = custom_period_info["selected_month"]
-            day = custom_period_info["selected_day"]
+            year = custom_period_info.get("year", year)
+            month = custom_period_info.get("selected_month", month)
+            if "selected_day" in custom_period_info:
+                day = custom_period_info["selected_day"]
+            elif custom_period_info.get("day_date"):
+                try:
+                    day = int(str(custom_period_info["day_date"]).split("-")[-1])
+                except Exception:
+                    pass
 
         rows = []
 
