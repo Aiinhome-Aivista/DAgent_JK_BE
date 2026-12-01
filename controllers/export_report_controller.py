@@ -1900,7 +1900,11 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day):
                 INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
                     ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
                 WHERE COALESCE(cm."KLABC", '') <> 'X'
-                  AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
+                  AND (
+                      (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                      OR
+                      (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+                  )
                 GROUP BY DAYOFMONTH(s."invoice_date")
                 ORDER BY "Day" ASC
             """

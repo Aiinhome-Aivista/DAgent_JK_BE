@@ -296,7 +296,11 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
                 (S."invoice_date" >= D.CURRENT_MONTH_START AND S."invoice_date" < D.CURRENT_MTD_END)
             )
             AND COALESCE(cm."KLABC", '') <> 'X'
-            AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
+            AND (
+                (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                OR
+                (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+            )
     ),
 
     CLASSIFIED_SALES AS

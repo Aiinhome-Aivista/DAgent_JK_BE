@@ -387,7 +387,11 @@ def query_sales_numbers_hana(cursor, schema, year_month: str, selected_date: str
         LEFT JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
             ON LTRIM(TRIM(s."dealer_code"), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
         WHERE (cm."KLABC" IS NULL OR UPPER(TRIM(cm."KLABC")) <> 'X')
-          AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
+          AND (
+              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+              OR
+              (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+          )
     ),
 
     AGG_SALES AS (

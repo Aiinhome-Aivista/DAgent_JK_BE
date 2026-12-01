@@ -298,7 +298,11 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm 
             ON zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), ''))
         WHERE (cm."KLABC" IS NULL OR UPPER(TRIM(cm."KLABC")) <> 'X')
-          AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT')
+          AND (
+              (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+              OR
+              (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+          )
           AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
     ),
 
