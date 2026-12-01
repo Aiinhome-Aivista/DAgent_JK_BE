@@ -460,7 +460,7 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
      * Category: tgt.CAT_CODE = cat.CAT_CODE
      * Target vs Actual Architecture: DO NOT directly join Sales Fact and Target Fact. Pre-aggregate Actual Sales and Target Plans in separate CTEs/subqueries by territory (tm.BZIRK) or region (rm."region_code") or month (da.YMONTH), then join the aggregated CTEs on the dimension key. For company-wide queries with NO dimension key, pre-aggregate Actual Sales in CTE 'actual_sales' and Target Plan in CTE 'target_plan', then CROSS JOIN them.
 3. Filtering & Exclusion Rules:
-   - Distribution Channel: ALWAYS filter fact."distribution_channel" = '10' (string literal).
+   - Distribution Channel: ALWAYS filter fact."distribution_channel" IN ('10', '50') with fact."SPART" IN ('10', '20') and ((fact."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(fact."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT')) OR (fact."distribution_channel" IN ('50', 50) AND fact."LAND1" IN ('NP', 'BT'))).
    - Cancelled Invoices Exclusion (CRITICAL FOR PERFORMANCE & MEMORY):
      ALWAYS filter directly on the fact view:
      AND (fact."indicator_cancel" IS NULL OR fact."indicator_cancel" NOT IN ('X', 'Y', '1'))
@@ -1357,7 +1357,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    - "SAP_S4"."ZIVF_SD_Sales_Plan_Target_01_TR": Sales Plan & Target View (Target Revenue = PLAN_VALUE, Target Qty = ORG_PLAN).
 
    * Standard Filters on Sales Data:
-     - Default Distribution Channel: fact."distribution_channel" = '10' (Replacement/Domestic channel default, unless OEM=20, STU=30, DEF=40 or all channels specified).
+     - Default Distribution Channel: fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') with LAND1 country filter (Replacement + Nepal/Bhutan Export default, unless OEM=20, STU=30, DEF=40 or all channels specified).
      - Cancellation Filter: (fact."indicator_cancel" IS NULL OR fact."indicator_cancel" NOT IN ('X', 'Y', '1')).
      - If the user asks for multi-year trends or historical totals (e.g. "Total Sales Revenue for 2020 to 2026"):
        Use UNION ALL of both ZPVF_SD_SalesHistory_01_TR and ZPVF_SD_CurrentSales_01_TR with date filters pushed down inside each branch!
@@ -1410,7 +1410,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      MANDATORY FILTER: (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
      CRITICAL: Official SAP Analytics (Zsales_test) requires excluding scrap/test accounts (KLABC = 'X') from all sales metrics (NDP value, volume, quantity, invoice value).
    - Sales Data Filters:
-     * Distribution Channel: fact."distribution_channel" = '10' (Default replacement/domestic sales, unless OEM/20, STU/30, DEF/40 or other channels requested).
+     * Distribution Channel: fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') with LAND1 country filter (Default replacement sales, unless OEM/20, STU/30, DEF/40 or other channels requested).
      * Cancellation Filter: (fact."indicator_cancel" IS NULL OR fact."indicator_cancel" NOT IN ('X', 'Y', '1')).
    - Other Master Tables (Territory, Region, Zone, SKU, Category):
      Join them ONLY when territory, region, zone, SKU, or category names/dimensions/breakdowns are requested.
@@ -1437,12 +1437,12 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    - CRITICAL CASE-INSENSITIVE TEXT FILTERING:
      ALWAYS use case-insensitive matching with UPPER and LIKE or TRIM: e.g. UPPER(TRIM(rm."region_name")) LIKE UPPER('%Jaipur%')
    - DISTRIBUTION CHANNEL MAPPING:
-     * "Replacement" / "Dealer channel" / "Domestic sales": fact."distribution_channel" = '10'
+     * "Replacement" / "Dealer channel" / "Domestic sales": fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') with LAND1 filter ('IN', 'NP', 'BT' for 10; 'NP', 'BT' for 50).
      * "OEM" (Original Equipment Manufacturer): fact."distribution_channel" = '20'
      * "STU" (State Transport Undertakings / Govt Fleet): fact."distribution_channel" = '30'
      * "DEF" (Defense sales): fact."distribution_channel" = '40'
      * "Export" / "Other": fact."distribution_channel" = '50'
-     * DEFAULT CHANNEL RULE: Always filter fact."distribution_channel" = '10' (Replacement/Domestic sales default) UNLESS the user explicitly mentions another channel (OEM=20, STU=30, DEF=40, Export=50) or asks for all channels.
+     * DEFAULT CHANNEL RULE: Always filter fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') with LAND1 country filter (Replacement default) UNLESS the user explicitly mentions another channel (OEM=20, STU=30, DEF=40) or asks for all channels.
 
     - VEHICLE SEGMENT & CATEGORY MAPPING (from Category Master cat & SKU Master sk):
       * "Scooter" tyres: UPPER(TRIM(cat.CAT_DESC)) = 'SCOOTER'
