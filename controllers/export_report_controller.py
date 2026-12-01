@@ -65,6 +65,14 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
             if hana_conn_cr:
                 try:
                     h_cur_cr = hana_conn_cr.cursor()
+                    custom_period_info = parse_period_args(
+                        {"start_date": start_date, "end_date": end_date},
+                        default_year=year,
+                        default_month=month,
+                        default_day=day,
+                        hana_cursor=h_cur_cr,
+                        schema=schema_cr,
+                    )
                     ym_cr = custom_period_info["cache_key"]
                     sel_d_cr = custom_period_info["day_date"]
                     if "s1" in active_sheets:
@@ -77,8 +85,8 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
                         from controllers.sales_report_by_values_controller import query_sales_report_by_values_hana
                         rows_ws2 = query_sales_report_by_values_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
                     if "s4" in active_sheets:
-                        from controllers.sales_summary_no_values_controller import query_sales_summary_in_no_and_values_hana
-                        rows_ws3 = query_sales_summary_in_no_and_values_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
+                        from controllers.sales_summary_no_values_controller import query_sales_summary_no_values_hana
+                        rows_ws3 = query_sales_summary_no_values_hana(h_cur_cr, schema_cr, ym_cr, sel_d_cr, period_info=custom_period_info)
                     h_cur_cr.close()
                 except Exception as e_cr:
                     print(f"[Excel Export] Custom range HANA query error: {e_cr}", flush=True)
@@ -1954,6 +1962,33 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                         prev_start, prev_end = rp_s, rp_e
                 except Exception:
                     pass
+            elif custom_range and s_dt.day == 1:
+                try:
+                    from helper.period_filter_helper import get_rep_months_for_range, get_rep_month_bounds
+                    rep_months = get_rep_months_for_range(cur_h, schema, curr_start, curr_end)
+                    if rep_months:
+                        rc_start, _ = get_rep_month_bounds(cur_h, schema, rep_months[0])
+                        _, rc_end = get_rep_month_bounds(cur_h, schema, rep_months[-1])
+                        if rc_start and rc_end:
+                            s_dt = datetime.datetime.strptime(rc_start, "%Y-%m-%d").date()
+                            e_dt = datetime.datetime.strptime(rc_end, "%Y-%m-%d").date()
+                            curr_start = rc_start
+                            curr_end = rc_end
+                            total_days = (e_dt - s_dt).days + 1
+                            curr_year_label = f"{s_dt.year}" if s_dt.year == e_dt.year else f"{s_dt.year}-{e_dt.year}"
+                        first_prev_ym = f"{int(rep_months[0][:4]) - 1}{rep_months[0][4:6]}"
+                        last_prev_ym = f"{int(rep_months[-1][:4]) - 1}{rep_months[-1][4:6]}"
+                        rp_start, _ = get_rep_month_bounds(cur_h, schema, first_prev_ym)
+                        _, rp_end = get_rep_month_bounds(cur_h, schema, last_prev_ym)
+                        if rp_start and rp_end:
+                            prev_s_dt = datetime.datetime.strptime(rp_start, "%Y-%m-%d").date()
+                            prev_e_dt = datetime.datetime.strptime(rp_end, "%Y-%m-%d").date()
+                            prev_start = rp_start
+                            prev_end = rp_end
+                            prev_year = prev_s_dt.year
+                            prev_year_label = f"{prev_s_dt.year}" if prev_s_dt.year == prev_e_dt.year else f"{prev_s_dt.year}-{prev_e_dt.year}"
+                except Exception as e_rep:
+                    print(f"[Day-Wise Export] Rep month lookup note: {e_rep}", flush=True)
             base_union = f"""
                 FROM (
                     SELECT "invoice_date", "ndp_value", "distribution_channel", "SPART", "dealer_code", "indicator_cancel", "LAND1"

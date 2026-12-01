@@ -663,20 +663,22 @@ def check_and_send_scheduled_reports():
                 else:
                     print(f"[Mailer] Excel generated successfully at {excel_path}", flush=True)
                 
-            attachments = []
-            if pdf_path: attachments.append(pdf_path)
-            if excel_path: attachments.append(excel_path)
-            
-            if not attachments:
-                print(f"[Mailer] No attachments generated for {schedule['email']}, skipping email.", flush=True)
-                continue
-
             excel_body_html = ""
             if excel_path and os.path.exists(excel_path):
                 try:
                     excel_body_html = _excel_to_email_html(excel_path)
                 except Exception as e_html:
                     print(f"[Mailer] Could not build HTML tables from Excel: {e_html}", flush=True)
+
+            attachments = []
+            if pdf_path:
+                attachments.append(pdf_path)
+            if excel_path:
+                attachments.append(excel_path)
+
+            if not attachments and not excel_body_html:
+                print(f"[Mailer] No attachments or HTML tables generated for {schedule['email']}, skipping email.", flush=True)
+                continue
 
             # 2. Send the Email (Excel sheets rendered in body + PDF & Excel as attachments)
             send_report_email(
@@ -708,7 +710,13 @@ def _excel_to_email_html(excel_path: str) -> str:
     import openpyxl
 
     wb = openpyxl.load_workbook(excel_path, data_only=True)
-    sections = []
+    sections = [
+        '<style>'
+        'table.xl-tbl{border-collapse:collapse;mso-table-lspace:0pt;mso-table-rspace:0pt;'
+        'width:auto;font-family:Calibri,Arial,sans-serif;font-size:11px;}'
+        'table.xl-tbl td{border:1px solid #CBD5E1;padding:4px 7px;color:#1E293B;white-space:nowrap;}'
+        '</style>'
+    ]
 
     for sheet_name in wb.sheetnames:
         ws = wb[sheet_name]
@@ -727,85 +735,119 @@ def _excel_to_email_html(excel_path: str) -> str:
                     if (r, c) != (rng.min_row, rng.min_col):
                         merged_skip.add((r, c))
 
-        rows_html = []
+        # Group rows into separate sub-table blocks separated by completely blank rows (after row 3)
+        blocks = []
+        current_block = []
         for r in range(1, ws.max_row + 1):
-            row_cells = []
-            has_any_val = False
-            for c in range(1, ws.max_column + 1):
-                if (r, c) in merged_skip:
-                    continue
-                cell = ws.cell(row=r, column=c)
-                val = cell.value
-                if val is not None and str(val).strip() != "":
-                    has_any_val = True
+            row_has_val = any(
+                ws.cell(row=r, column=c).value is not None and str(ws.cell(row=r, column=c).value).strip() != ""
+                for c in range(1, ws.max_column + 1)
+            )
+            row_has_merge = any(
+                (r, c) in merged_skip or (r, c) in merged_top_left
+                for c in range(1, ws.max_column + 1)
+            )
+            if row_has_val or row_has_merge:
+                current_block.append(r)
+            elif r <= 3 and current_block:
+                current_block.append(r)
+            else:
+                if current_block:
+                    blocks.append(current_block)
+                    current_block = []
+        if current_block:
+            blocks.append(current_block)
 
-                if isinstance(val, float):
-                    disp = f"{val:,.2f}"
-                elif val is None:
-                    disp = ""
-                else:
-                    disp = html_lib.escape(str(val)).replace("\n", "<br/>")
+        if not blocks:
+            continue
 
-                rs, cs = merged_top_left.get((r, c), (1, 1))
-                span_attrs = ""
-                if rs > 1:
-                    span_attrs += f' rowspan="{rs}"'
-                if cs > 1:
-                    span_attrs += f' colspan="{cs}"'
+        safe_sheet_title = html_lib.escape(sheet_name)
+        sections.append(
+            f'<div style="margin:18px 0 8px 0;font-family:Calibri,Arial,sans-serif;'
+            f'font-size:13px;font-weight:bold;color:#0F172A;">{safe_sheet_title}</div>'
+        )
 
-                bg_hex = "#FFFFFF"
-                try:
-                    if cell.fill and cell.fill.fill_type == "solid" and cell.fill.start_color:
-                        rgb = str(cell.fill.start_color.rgb or "")
-                        if len(rgb) == 8 and rgb != "00000000":
-                            bg_hex = f"#{rgb[2:]}"
-                        elif len(rgb) == 6:
-                            bg_hex = f"#{rgb}"
-                except Exception:
-                    pass
+        for block_rows in blocks:
+            # Determine exact rightmost non-empty/merged column for THIS block only
+            block_max_col = 1
+            for r in block_rows:
+                for c in range(1, ws.max_column + 1):
+                    v = ws.cell(row=r, column=c).value
+                    if (v is not None and str(v).strip() != "") or (r, c) in merged_top_left or (r, c) in merged_skip:
+                        if c > block_max_col:
+                            block_max_col = c
 
-                font_bold = bool(cell.font and cell.font.bold)
-                font_color = "#1E293B"
-                try:
-                    if cell.font and cell.font.color and cell.font.color.rgb:
-                        frgb = str(cell.font.color.rgb)
-                        if len(frgb) == 8 and frgb not in ("00000000", "FF000000"):
-                            font_color = f"#{frgb[2:]}"
-                except Exception:
-                    pass
+            rows_html = []
+            for r in block_rows:
+                row_cells = []
+                for c in range(1, block_max_col + 1):
+                    if (r, c) in merged_skip:
+                        continue
+                    cell = ws.cell(row=r, column=c)
+                    val = cell.value
 
-                align = "left"
-                try:
-                    if cell.alignment and cell.alignment.horizontal:
-                        align = cell.alignment.horizontal
-                    elif isinstance(val, (int, float)):
-                        align = "right"
-                except Exception:
-                    pass
+                    if isinstance(val, float):
+                        disp = f"{val:,.2f}"
+                    elif val is None:
+                        disp = ""
+                    else:
+                        disp = html_lib.escape(str(val)).replace("\n", "<br/>")
 
-                fw = "bold" if font_bold else "normal"
-                td_style = (
-                    f"border:1px solid #CBD5E1;padding:4px 6px;background-color:{bg_hex};"
-                    f"color:{font_color};font-weight:{fw};text-align:{align};"
-                    f"font-family:Calibri,Arial,sans-serif;font-size:11px;white-space:nowrap;"
-                )
-                row_cells.append(f'<td{span_attrs} style="{td_style}">{disp}</td>')
+                    rs, cs = merged_top_left.get((r, c), (1, 1))
+                    if c + cs - 1 > block_max_col:
+                        cs = max(1, block_max_col - c + 1)
+                    span_attrs = ""
+                    if rs > 1:
+                        span_attrs += f' rowspan="{rs}"'
+                    if cs > 1:
+                        span_attrs += f' colspan="{cs}"'
 
-            if has_any_val or r <= 3:
+                    styles = []
+                    try:
+                        if cell.fill and cell.fill.fill_type == "solid" and cell.fill.start_color:
+                            rgb = str(cell.fill.start_color.rgb or "")
+                            if len(rgb) == 8 and rgb not in ("00000000", "FFFFFFFF"):
+                                styles.append(f"background:#{rgb[2:]}")
+                            elif len(rgb) == 6 and rgb.upper() != "FFFFFF":
+                                styles.append(f"background:#{rgb}")
+                    except Exception:
+                        pass
+
+                    if cell.font and cell.font.bold:
+                        styles.append("font-weight:700")
+                    try:
+                        if cell.font and cell.font.color and cell.font.color.rgb:
+                            frgb = str(cell.font.color.rgb)
+                            if len(frgb) == 8 and frgb not in ("00000000", "FF000000"):
+                                styles.append(f"color:#{frgb[2:]}")
+                    except Exception:
+                        pass
+
+                    align = None
+                    try:
+                        if cell.alignment and cell.alignment.horizontal:
+                            align = cell.alignment.horizontal
+                        elif isinstance(val, (int, float)):
+                            align = "right"
+                    except Exception:
+                        pass
+                    if align and align != "left":
+                        styles.append(f"text-align:{align}")
+
+                    style_attr = f' style="{";".join(styles)}"' if styles else ""
+                    row_cells.append(f"<td{span_attrs}{style_attr}>{disp}</td>")
+
                 rows_html.append(f"<tr>{''.join(row_cells)}</tr>")
 
-        if rows_html:
-            safe_title = html_lib.escape(sheet_name)
-            sections.append(
-                f'<div style="margin:18px 0 8px 0;font-family:Calibri,Arial,sans-serif;'
-                f'font-size:13px;font-weight:bold;color:#0F172A;">{safe_title}</div>'
-                f'<div style="width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;margin-bottom:16px;">'
-                f'<table cellpadding="4" cellspacing="0" border="1" '
-                f'style="border-collapse:collapse;mso-table-lspace:0pt;mso-table-rspace:0pt;'
-                f'width:100%;font-family:Calibri,Arial,sans-serif;font-size:11px;">'
-                f"{''.join(rows_html)}"
-                f"</table></div>"
-            )
+            if rows_html:
+                sections.append(
+                    f'<div style="display:inline-block;max-width:100%;max-height:420px;'
+                    f'overflow:auto;-webkit-overflow-scrolling:touch;'
+                    f'border:1px solid #CBD5E1;border-radius:6px;margin-bottom:16px;">'
+                    f'<table class="xl-tbl" cellpadding="4" cellspacing="0" border="1">'
+                    f"{''.join(rows_html)}"
+                    f"</table></div><br/>"
+                )
 
     wb.close()
     return "".join(sections)
