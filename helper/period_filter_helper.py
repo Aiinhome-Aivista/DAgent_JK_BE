@@ -9,7 +9,7 @@ and building uniform SQL date conditions, meta headers, and cache keys across al
 """
 
 import calendar
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
 _REP_MONTH_CACHE = {}
 
@@ -227,6 +227,10 @@ def parse_period_args(
         prev_ym_str = f"{cur_yr - 1}{m_num:02d}"
         last_d = calendar.monthrange(cur_yr, m_num)[1]
         active_d = cur_d if m_num == cur_mo else last_d
+        if m_num == now.month and cur_yr == now.year:
+            yest = now - timedelta(days=1)
+            if yest.month == m_num:
+                active_d = min(active_d, yest.day)
         active_d = min(active_d, last_d)
 
         rep_curr_s, rep_curr_e = get_rep_month_bounds(hana_cursor, schema, ym_str)
