@@ -3628,11 +3628,12 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         run_query,
                                         flags=re.I
                                     )
-                                    if '"distribution_channel" = \'10\'' in run_query and '"SPART"' not in run_query:
-                                        run_query = run_query.replace(
-                                            '"distribution_channel" = \'10\'',
-                                            '("distribution_channel" IN (\'10\', \'50\') AND "SPART" IN (\'10\', \'20\') AND (("distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF("LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) OR ("distribution_channel" IN (\'50\', 50) AND "LAND1" IN (\'NP\', \'BT\'))))'
-                                        )
+                                    if '"SPART"' not in run_query:
+                                        _repl_filter = '("distribution_channel" IN (\'10\', \'50\') AND "SPART" IN (\'10\', \'20\') AND (("distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF("LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) OR ("distribution_channel" IN (\'50\', 50) AND "LAND1" IN (\'NP\', \'BT\'))))'
+                                        if '"distribution_channel" = \'10\'' in run_query:
+                                            run_query = run_query.replace('"distribution_channel" = \'10\'', _repl_filter)
+                                        elif '"distribution_channel" IN (\'10\', \'50\')' in run_query:
+                                            run_query = run_query.replace('"distribution_channel" IN (\'10\', \'50\')', _repl_filter)
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
