@@ -1960,6 +1960,14 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                         curr_start, curr_end = rc_s, rc_e
                     if rp_s and rp_e:
                         prev_start, prev_end = rp_s, rp_e
+                    if (rc_s and rc_e) or (rp_s and rp_e):
+                        s_dt = datetime.datetime.strptime(curr_start, "%Y-%m-%d").date()
+                        e_dt = datetime.datetime.strptime(curr_end, "%Y-%m-%d").date()
+                        prev_s_dt = datetime.datetime.strptime(prev_start, "%Y-%m-%d").date()
+                        prev_e_dt = datetime.datetime.strptime(prev_end, "%Y-%m-%d").date()
+                        total_days = max((e_dt - s_dt).days + 1, (prev_e_dt - prev_s_dt).days + 1)
+                        by_date = {}
+                        custom_range = True
                 except Exception:
                     pass
             else:
