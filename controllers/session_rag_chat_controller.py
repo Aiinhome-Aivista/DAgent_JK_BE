@@ -3618,6 +3618,22 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 run_query = re.sub(r"LIKE\s+UPPER\('%\s*Central\s+Zone\s*%\'\)", "LIKE '%CENTRAL%'", run_query, flags=re.IGNORECASE)
 
                                 # Auto-heal: If da.YMONTH or da.Date_ is referenced but DayAttribute view is NOT joined
+                                if is_hana and ("ZPVF_SD_SalesHistory_01_TR" in run_query or "ZPVF_SD_CurrentSales_01_TR" in run_query):
+                                    def _repl_cal_month(m):
+                                        ym_val = f"{m.group(1)}{m.group(2)}"
+                                        return f'da."REP_MONTH" = \'{ym_val}\''
+                                    run_query = re.sub(
+                                        r'(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(\d{2})-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<\s*\'\d{4}-\d{2}-01\'',
+                                        _repl_cal_month,
+                                        run_query,
+                                        flags=re.I
+                                    )
+                                    if '"distribution_channel" = \'10\'' in run_query and '"SPART"' not in run_query:
+                                        run_query = run_query.replace(
+                                            '"distribution_channel" = \'10\'',
+                                            '("distribution_channel" IN (\'10\', \'50\') AND "SPART" IN (\'10\', \'20\') AND (("distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF("LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) OR ("distribution_channel" IN (\'50\', 50) AND "LAND1" IN (\'NP\', \'BT\'))))'
+                                        )
+
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
                                     f_alias = m_f.group(1) if (m_f and m_f.group(1).lower() not in SQL_RESERVED) else "fact"
