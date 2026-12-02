@@ -3634,6 +3634,20 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             run_query = run_query.replace('"distribution_channel" = \'10\'', _repl_filter)
                                         elif '"distribution_channel" IN (\'10\', \'50\')' in run_query:
                                             run_query = run_query.replace('"distribution_channel" IN (\'10\', \'50\')', _repl_filter)
+                                    if "ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" in run_query and "MIN(\"invoice_date\")" not in run_query:
+                                        _b_sub = '(SELECT COALESCE(MIN("invoice_date"), \'9999-12-31\') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" WHERE ("distribution_channel" IN (\'10\', \'50\') OR "distribution_channel" IN (10, 50)) AND "SPART" IN (\'10\', \'20\') AND COALESCE("indicator_cancel", \'\') <> \'X\')'
+                                        run_query = re.sub(
+                                            r'(FROM\s+"SAP_S4"\."ZPVF_SD_SalesHistory_01_TR"[^\n]*\n\s*WHERE\s+)',
+                                            rf'\1"invoice_date" < {_b_sub} AND ',
+                                            run_query,
+                                            flags=re.I
+                                        )
+                                        run_query = re.sub(
+                                            r'(FROM\s+"SAP_S4"\."ZPVF_SD_CurrentSales_01_TR"[^\n]*\n\s*WHERE\s+)',
+                                            rf'\1"invoice_date" >= {_b_sub} AND ',
+                                            run_query,
+                                            flags=re.I
+                                        )
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
