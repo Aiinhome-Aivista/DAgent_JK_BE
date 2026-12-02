@@ -3621,7 +3621,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 if is_hana and ("ZPVF_SD_SalesHistory_01_TR" in run_query or "ZPVF_SD_CurrentSales_01_TR" in run_query):
                                     def _repl_cal_month(m):
                                         ym_val = f"{m.group(1)}{m.group(2)}"
-                                        return f'da."REP_MONTH" = \'{ym_val}\''
+                                        return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."REP_MONTH" = \'{ym_val}\')'
                                     run_query = re.sub(
                                         r'(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(\d{2})-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<\s*\'\d{4}-\d{2}-01\'',
                                         _repl_cal_month,
