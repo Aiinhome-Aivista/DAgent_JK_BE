@@ -3628,7 +3628,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         run_query,
                                         flags=re.I
                                     )
-                                    if '"SPART"' not in run_query:
+                                    if '"SPART"' not in run_query and not re.search(r'\b(only\s+(?:for\s+)?(?:distribution\s+)?channel|channel\s*\d+\s*only)\b', str(locals().get("question") or locals().get("user_message") or ""), re.I):
                                         _repl_filter = '("distribution_channel" IN (\'10\', \'50\') AND "SPART" IN (\'10\', \'20\') AND (("distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF("LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) OR ("distribution_channel" IN (\'50\', 50) AND "LAND1" IN (\'NP\', \'BT\'))))'
                                         if '"distribution_channel" = \'10\'' in run_query:
                                             run_query = run_query.replace('"distribution_channel" = \'10\'', _repl_filter)
