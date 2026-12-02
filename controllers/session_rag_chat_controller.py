@@ -1508,6 +1508,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
 
      5. TIME PERIOD FILTERING:
         - Specific Month (e.g. July 2026): in actual_sales join "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_" and filter da."REP_MONTH" = '202607'. In target_plans filter tgt.YMONTH = '202607'.
+        - Custom Date Range (e.g. 2026-10-31 to 2026-11-28): in actual_sales filter fact."invoice_date" BETWEEN '2026-10-31' AND '2026-11-28'. If target or month comparison is also requested for that date range, derive the corresponding REP_MONTH(s) from ZITR_DayAttribute_01_TR where "Date_" BETWEEN '2026-10-31' AND '2026-11-28'.
         - Full Year (e.g. 2026): in actual_sales filter fact."invoice_date" >= '2026-01-01' AND fact."invoice_date" < '2027-01-01'. In target_plans filter tgt.YMONTH LIKE '2026%'.
         - Current Month: in actual_sales query ZPVF_SD_CurrentSales_01_TR. In target_plans filter current month YMONTH.
 
@@ -3617,7 +3618,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 run_query = re.sub(r"LIKE\s+UPPER\('%\s*Central\s+Zone\s*%\'\)", "LIKE '%CENTRAL%'", run_query, flags=re.IGNORECASE)
 
                                 # Auto-heal: If da.YMONTH or da.Date_ is referenced but DayAttribute view is NOT joined
-                                if is_hana and re.search(r'\bda\.(?:YMONTH|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
+                                if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
                                     f_alias = m_f.group(1) if (m_f and m_f.group(1).lower() not in SQL_RESERVED) else "fact"
                                     da_join = f'\nJOIN "SAP_S4"."ZITR_DayAttribute_01_TR" da ON {f_alias}."invoice_date" = da."Date_"\n'

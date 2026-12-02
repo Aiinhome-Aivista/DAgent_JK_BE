@@ -1962,7 +1962,20 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                         prev_start, prev_end = rp_s, rp_e
                 except Exception:
                     pass
-            elif custom_range and s_dt.day == 1:
+            else:
+                try:
+                    from helper.period_filter_helper import get_rep_months_for_range, get_rep_month_bounds
+                    rep_ms = get_rep_months_for_range(cur_h, schema, curr_start, curr_end)
+                    if len(rep_ms) == 1:
+                        rc_s, rc_e = get_rep_month_bounds(cur_h, schema, rep_ms[0])
+                        if rc_s == curr_start and rc_e == curr_end:
+                            prev_ym = f"{int(rep_ms[0][:4]) - 1}{rep_ms[0][4:6]}"
+                            rp_s, rp_e = get_rep_month_bounds(cur_h, schema, prev_ym)
+                            if rp_s and rp_e:
+                                prev_start, prev_end = rp_s, rp_e
+                except Exception:
+                    pass
+            if custom_range and s_dt.day == 1:
                 try:
                     from helper.period_filter_helper import get_rep_months_for_range, get_rep_month_bounds
                     rep_months = get_rep_months_for_range(cur_h, schema, curr_start, curr_end)
