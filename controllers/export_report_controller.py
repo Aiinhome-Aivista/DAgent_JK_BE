@@ -2150,10 +2150,10 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
         if custom_range:
             d_curr = s_dt + datetime.timedelta(days=idx - 1)
             d_prev = prev_s_dt + datetime.timedelta(days=idx - 1)
-            c_val = by_date.get(d_curr.strftime("%Y-%m-%d"), 0.0)
-            p_val = by_date.get(d_prev.strftime("%Y-%m-%d"), 0.0)
-            dt_curr_str = d_curr.strftime("%d-%b-%Y")
-            dt_prev_str = d_prev.strftime("%d-%b-%Y")
+            c_val = by_date.get(d_curr.strftime("%Y-%m-%d"), 0.0) if d_curr <= e_dt else 0.0
+            p_val = by_date.get(d_prev.strftime("%Y-%m-%d"), 0.0) if d_prev <= prev_e_dt else 0.0
+            dt_curr_str = d_curr.strftime("%d-%b-%Y") if d_curr <= e_dt else "-"
+            dt_prev_str = d_prev.strftime("%d-%b-%Y") if d_prev <= prev_e_dt else "-"
         else:
             c_val = daily_curr.get(idx, 0.0)
             p_val = daily_prev.get(idx, 0.0)
