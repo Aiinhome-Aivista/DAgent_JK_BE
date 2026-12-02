@@ -1995,7 +1995,7 @@ def build_day_wise_comparison_sheet(wb, conn, session_id, year, month, day, star
                             e_dt = datetime.datetime.strptime(rc_end, "%Y-%m-%d").date()
                             curr_start = rc_start
                             curr_end = rc_end
-                            total_days = (e_dt - s_dt).days + 1
+                            total_days = max((e_dt - s_dt).days + 1, (prev_e_dt - prev_s_dt).days + 1)
                             curr_year_label = f"{s_dt.year}" if s_dt.year == e_dt.year else f"{s_dt.year}-{e_dt.year}"
                         first_prev_ym = f"{int(rep_months[0][:4]) - 1}{rep_months[0][4:6]}"
                         last_prev_ym = f"{int(rep_months[-1][:4]) - 1}{rep_months[-1][4:6]}"
