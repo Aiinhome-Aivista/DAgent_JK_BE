@@ -230,10 +230,22 @@ def save_account_category_sales_to_table(mysql_conn, session_id, zone, data_list
 
 def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None):
     from helper.sap_connection import sanitize_and_execute_hana, detect_sales_dates, get_rolling_sales_boundary
+    from helper.sales_filter_helper import (
+        get_rep_year_bounds,
+        get_common_sales_where_clause,
+        get_common_customer_filter,
+    )
     det_year, _, _ = detect_sales_dates(cursor, schema)
     curr_year = det_year or datetime.now().year
-    start_year_date = f"{curr_year}-01-01"
+    rep_s, rep_e = get_rep_year_bounds(cursor, schema, curr_year)
+    start_year_date = rep_s or f"{curr_year}-01-01"
+    end_year_cond = f"AND \"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
+    end_year_cond_cs = f"AND cs_raw.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
     boundary_date = get_rolling_sales_boundary(cursor, schema)
+
+    hist_filter = get_common_sales_where_clause("s", include_land1=True)
+    curr_filter = get_common_sales_where_clause("cs_raw", include_land1=True)
+    cust_filter = get_common_customer_filter("cm")
 
     hana_sql = f"""
     WITH master_cats AS (
@@ -241,39 +253,36 @@ def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None
         FROM "{schema}"."ZIVF_CustomerMaster_01_MD"
         WHERE "CH_TYPE" IS NOT NULL 
           AND TRIM("CH_TYPE") <> ''
-          AND ("KLABC" IS NULL OR UPPER(TRIM("KLABC")) <> 'X')
+          AND {get_common_customer_filter("")}
     ),
     filtered_data AS (
         SELECT 
             UPPER(TRIM(cm.CH_TYPE)) AS title,
             COALESCE(cs.NDP_VALUE, 0) AS invoice_value
         FROM (
-            SELECT "DEALER_CODE", "NDP_VALUE", "PLANT", "INDICATOR_CANCEL", "DISTRIBUTION_CHANNEL", "invoice_date", "invoice_number"
-            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-            WHERE ("DISTRIBUTION_CHANNEL" = 10 OR "DISTRIBUTION_CHANNEL" = '10')
-              AND ("INDICATOR_CANCEL" IS NULL OR "INDICATOR_CANCEL" NOT IN ('X', 'Y', '1'))
-              AND "invoice_date" >= '{start_year_date}'
-              AND "invoice_date" < '{boundary_date}'
+            SELECT s."DEALER_CODE", s."NDP_VALUE", s."PLANT", s."INDICATOR_CANCEL", s."DISTRIBUTION_CHANNEL", s."SPART", s."LAND1", s."invoice_date", s."invoice_number"
+            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+            WHERE {hist_filter}
+              AND s."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
+              {end_year_cond}
+              AND s."invoice_date" < '{boundary_date}'
             UNION ALL
-            SELECT cs_raw."DEALER_CODE", cs_raw."NDP_VALUE", cs_raw."PLANT", cs_raw."INDICATOR_CANCEL", cs_raw."DISTRIBUTION_CHANNEL", cs_raw."invoice_date", cs_raw."invoice_number"
+            SELECT cs_raw."DEALER_CODE", cs_raw."NDP_VALUE", cs_raw."PLANT", cs_raw."INDICATOR_CANCEL", cs_raw."DISTRIBUTION_CHANNEL", cs_raw."SPART", cs_raw."LAND1", cs_raw."invoice_date", cs_raw."invoice_number"
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs_raw
-            WHERE (cs_raw."DISTRIBUTION_CHANNEL" = 10 OR cs_raw."DISTRIBUTION_CHANNEL" = '10')
-              AND (cs_raw."INDICATOR_CANCEL" IS NULL OR cs_raw."INDICATOR_CANCEL" NOT IN ('X', 'Y', '1'))
-              AND cs_raw."invoice_date" >= '{start_year_date}'
+            WHERE {curr_filter}
+              AND cs_raw."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
+              {end_year_cond_cs}
               AND cs_raw."invoice_date" >= '{boundary_date}'
         ) cs
         INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm ON (
-            LPAD(TRIM(TO_VARCHAR(cs.DEALER_CODE)), 10, '0') = LPAD(TRIM(TO_VARCHAR(cm.KUNNR)), 10, '0') 
-            OR LTRIM(TO_VARCHAR(cs.DEALER_CODE), '0') = LTRIM(TO_VARCHAR(cm.KUNNR), '0')
+            LTRIM(TRIM(TO_VARCHAR(cs.DEALER_CODE)), '0') = LTRIM(TRIM(TO_VARCHAR(cm.KUNNR)), '0')
         )
         LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(cm.BZIRK) = TRIM(tm.BZIRK))
         LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(tm.REGIO) = TRIM(rm.region_code))
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON (zm.P_ZONE = COALESCE(NULLIF(TRIM(rm.zone_code), ''), NULLIF(TRIM(tm.P_ZONE), '')))
-        WHERE (cs.INDICATOR_CANCEL IS NULL OR cs.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-          AND (cs.DISTRIBUTION_CHANNEL = 10 OR cs.DISTRIBUTION_CHANNEL = '10')
-          AND cm.CH_TYPE IS NOT NULL 
+        WHERE cm.CH_TYPE IS NOT NULL 
           AND TRIM(cm.CH_TYPE) <> ''
-          AND (cm.KLABC IS NULL OR UPPER(TRIM(cm.KLABC)) <> 'X')
+          AND {cust_filter}
           AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All' 
                OR zm.NAME = ? OR zm.P_ZONE = ?
                OR UPPER(TRIM(zm.NAME)) = UPPER(TRIM(?)) OR UPPER(TRIM(zm.P_ZONE)) = UPPER(TRIM(?)))

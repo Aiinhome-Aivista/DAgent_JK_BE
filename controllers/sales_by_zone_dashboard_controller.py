@@ -625,6 +625,7 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
     try:
         if is_hana:
             cursor = hana_conn.cursor()
+            from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
 
             # Execute 2 fast separate queries for CurrentSales and SalesHistory (>= 2024)
             # This completely avoids HANA UNION memory limits!
@@ -663,9 +664,8 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                     ON (TRIM(s."SKU") = TRIM(sku."MATNR"))
                 LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat 
                     ON (TRIM(sku."CAT_CODE") = TRIM(cat."CAT_CODE"))
-                WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
-                  AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                  AND IFNULL(cm."KLABC", '') <> 'X'
+                WHERE __COMMON_SALES_FILTER__
+                  AND __COMMON_CUST_FILTER__
                   AND s."invoice_date" IS NOT NULL
                   AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") <> '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
                   {extra_filter}
@@ -688,7 +688,7 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                     ),
                     COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'UNKNOWN'),
                     COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), 'UNKNOWN')
-            """
+            """.replace("__COMMON_SALES_FILTER__", get_common_sales_where_clause("s", include_land1=True)).replace("__COMMON_CUST_FILTER__", get_common_customer_filter("cm"))
 
             from helper.sap_connection import get_rolling_sales_boundary
             boundary_date = get_rolling_sales_boundary(cursor, sap_schema)

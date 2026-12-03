@@ -2658,6 +2658,11 @@ def query_sales_summary_in_no_and_values_hana(cursor, schema, year, month, day):
 
 
 def query_sales_revenue_by_zone_hana(cursor, schema, zone=None):
+    from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
+    sales_filter_s = get_common_sales_where_clause("S", include_land1=True)
+    sales_filter_low = get_common_sales_where_clause("s", include_land1=True)
+    cust_filter_c = get_common_customer_filter("C")
+
     if not zone or zone in ('', 'null', 'All'):
         hana_sql = f"""
         WITH
@@ -2667,7 +2672,7 @@ def query_sales_revenue_by_zone_hana(cursor, schema, zone=None):
                 LPAD(TO_NVARCHAR(C."KUNNR"), 10, '0') AS CUSTOMER_CODE,
                 C."BZIRK"
             FROM "{schema}"."ZIVF_CustomerMaster_01_MD" C
-            WHERE IFNULL(C."KLABC", '') <> 'X'
+            WHERE {cust_filter_c}
         ),
 
         TERRITORY_MAP AS
@@ -2689,8 +2694,7 @@ def query_sales_revenue_by_zone_hana(cursor, schema, zone=None):
                     0
                 ) AS SALES_VALUE
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" S
-            WHERE S."distribution_channel" = '10'
-              AND IFNULL(S."indicator_cancel", '') NOT IN ('X', 'Y', '1')
+            WHERE {sales_filter_s}
         ),
 
         ACTUAL_BY_ZONE AS
@@ -2786,23 +2790,19 @@ def query_sales_revenue_by_zone_hana(cursor, schema, zone=None):
 
         FROM (
 
-            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
 
-            WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-              AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+            WHERE {sales_filter_low}
 
             UNION ALL
 
-            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
 
-            WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-              AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+            WHERE {sales_filter_low}
 
         ) cs
 
@@ -2895,6 +2895,16 @@ def query_sales_revenue_by_zone_hana(cursor, schema, zone=None):
 
 
 def query_sales_by_account_category_hana(cursor, schema, zone=None):
+    from datetime import datetime as _dt
+    from helper.sap_connection import get_rolling_sales_boundary
+    from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause
+
+    boundary_date = get_rolling_sales_boundary(cursor, schema)
+    rep_s, rep_e = get_rep_year_bounds(cursor, schema, _dt.now().year)
+    year_cond = ""
+    if rep_s and rep_e:
+        year_cond = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
+    sales_filter_low = get_common_sales_where_clause("s", include_land1=True)
 
     hana_sql = f"""
 
@@ -2904,27 +2914,27 @@ def query_sales_by_account_category_hana(cursor, schema, zone=None):
 
             UPPER(TRIM(cm.CH_TYPE)) AS title,
 
-            COALESCE(cs.NDP_VALUE, cs.TAXABLE_VALUE, cs.INVOICE_VALUE, 0) AS invoice_value
+            COALESCE(cs.NDP_VALUE, 0) AS invoice_value
 
         FROM (
 
-            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
 
-            WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-              AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+            WHERE {sales_filter_low}
+              AND s."invoice_date" >= '{boundary_date}'
+              {year_cond}
 
             UNION ALL
 
-            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+            SELECT s.DEALER_CODE, s.PLANT, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
 
-            WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-              AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+            WHERE {sales_filter_low}
+              AND s."invoice_date" < '{boundary_date}'
+              {year_cond}
 
         ) cs
 
@@ -3316,7 +3326,20 @@ def query_exposure_pct_hana(cursor, schema, zone=None):
 
 
 
-def query_category_sales_hana(cursor, schema, zone=None):
+def query_category_sales_hana(cursor, schema, zone=None, year=None):
+    from datetime import datetime as _dt
+    from helper.sap_connection import get_rolling_sales_boundary
+    from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
+
+    boundary_date = get_rolling_sales_boundary(cursor, schema)
+    yr_int = int(year) if (year and str(year).strip().isdigit()) else _dt.now().year
+    rep_s, rep_e = get_rep_year_bounds(cursor, schema, yr_int)
+    if rep_s and rep_e:
+        year_cond = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
+    else:
+        year_cond = f"AND YEAR(s.\"invoice_date\") = {yr_int}"
+    sales_filter = get_common_sales_where_clause("s", include_land1=True)
+    cust_filter = get_common_customer_filter("cust")
 
     hana_sql = f"""
 
@@ -3324,35 +3347,39 @@ def query_category_sales_hana(cursor, schema, zone=None):
 
         COALESCE(cat.CAT_DESC, sku.TYRE_TYPE, sku.CAT_CODE, 'Other Categories') AS "category", 
 
-        ROUND(SUM(COALESCE(cs.NDP_VALUE, cs.TAXABLE_VALUE, cs.INVOICE_VALUE, 0)) / 10000000, 2) AS "total_sales_cr"
+        ROUND(SUM(COALESCE(cs.NDP_VALUE, 0)) / 10000000, 2) AS "total_sales_cr"
 
     FROM (
 
-        SELECT s.DEALER_CODE, s.PLANT, s.SKU, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+        SELECT s.DEALER_CODE, s.PLANT, s.SKU, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
 
-        WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-          AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+        WHERE {sales_filter}
+          AND s."invoice_date" >= '{boundary_date}'
+          {year_cond}
 
         UNION ALL
 
-        SELECT s.DEALER_CODE, s.PLANT, s.SKU, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL 
+        SELECT s.DEALER_CODE, s.PLANT, s.SKU, s.INVOICE_VALUE, s.TAXABLE_VALUE, s.NDP_VALUE, s.INDICATOR_CANCEL, s.DISTRIBUTION_CHANNEL, s.SPART, s.LAND1 
 
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
 
-        WHERE (s.INDICATOR_CANCEL IS NULL OR s.INDICATOR_CANCEL NOT IN ('X', 'Y', '1'))
-
-          AND (s.DISTRIBUTION_CHANNEL = 10 OR s.DISTRIBUTION_CHANNEL = '10')
+        WHERE {sales_filter}
+          AND s."invoice_date" < '{boundary_date}'
+          {year_cond}
 
     ) cs
 
-    LEFT JOIN "{schema}"."ZIVR_SKUMaster_01_TR" sku ON (cs.SKU = sku.MATNR)
+    INNER JOIN (
+        SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE", MAX(TRIM("TYRE_TYPE")) AS "TYRE_TYPE"
+        FROM "{schema}"."ZIVR_SKUMaster_01_TR"
+        GROUP BY TRIM("MATNR")
+    ) sku ON (TRIM(cs.SKU) = sku.MATNR)
 
-    LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON (sku.CAT_CODE = cat.CAT_CODE OR cs.SKU = cat.MATNR)
+    LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON (sku.CAT_CODE = TRIM(cat.CAT_CODE))
 
-    LEFT JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cust ON (cs.DEALER_CODE = cust.KUNNR)
+    INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cust ON (LTRIM(TRIM(cs.DEALER_CODE), '0') = LTRIM(TRIM(cust.KUNNR), '0'))
 
     LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm_plant ON (cs.PLANT = tm_plant.WERKS)
 

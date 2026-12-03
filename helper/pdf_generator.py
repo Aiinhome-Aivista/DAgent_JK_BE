@@ -898,7 +898,9 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         with app.test_request_context(get_url, method="GET"):
             res_json = extract_response(get_sales_by_account_category_controller(get_db_connection))
             chart_data_5_acc = res_json.get("data", [])
-            
+
+        cat_url = f"{get_url}&year={current_year_num}" if "?" in get_url else f"{get_url}?year={current_year_num}"
+        with app.test_request_context(cat_url, method="GET"):
             res_json_cat = extract_response(get_category_sales_controller(get_db_connection))
             chart_data_5_cat = res_json_cat.get("data", [])
         print("[PDF Generation] Chart 5 data fetched successfully.", flush=True)

@@ -301,7 +301,9 @@ def _execute_sync_task(origin: str = "scheduled"):
             print(f"[Scheduler] ⏳ [13/13] Syncing Category Sales...", flush=True)
             try:
                 from controllers.category_sales_dashboard_controller import get_category_sales_controller
-                with _app_instance.test_request_context(query_string={"session_id": s_id, "user_id": u_id, "force_refresh": "true"}):
+                from datetime import datetime as _dt
+                curr_yr_str = str(_dt.now().year)
+                with _app_instance.test_request_context(query_string={"session_id": s_id, "user_id": u_id, "year": curr_yr_str, "force_refresh": "true"}):
                     get_category_sales_controller(_get_db_conn_func)
                 print(f"[Scheduler] ✅ [13/13] Category Sales synced in {round(time.time() - t_step, 2)}s", flush=True)
             except Exception as e:
