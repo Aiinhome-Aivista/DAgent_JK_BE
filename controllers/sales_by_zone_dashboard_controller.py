@@ -633,8 +633,8 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                 SELECT
                     zm."P_ZONE" AS ZONE_CODE,
                     COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE") AS ZONE_NAME,
-                    YEAR(s."invoice_date") AS SALES_YEAR,
-                    MONTH(s."invoice_date") AS MONTH_NO,
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")) AS SALES_YEAR,
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT), MONTH(s."invoice_date")) AS MONTH_NO,
                     COALESCE(
                         CASE TRIM(sku."CONSTUCTION")
                             WHEN '1' THEN 'Bias'
@@ -652,6 +652,8 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                     ROUND(SUM(COALESCE(s."ndp_value", 0)), 2) AS TOTAL_SALES,
                     ROUND(SUM(COALESCE(s."Tyre_Quantity", 0)), 2) AS TOTAL_QUANTITY
                 FROM "{schema}"."{table_name}" s
+                LEFT JOIN "{schema}"."ZITR_DayAttribute_01_TR" da
+                    ON s."invoice_date" = da."Date_"
                 INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm 
                     ON LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0')
                 LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm 
@@ -672,8 +674,8 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                 GROUP BY 
                     zm."P_ZONE",
                     COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE"),
-                    YEAR(s."invoice_date"),
-                    MONTH(s."invoice_date"),
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")),
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT), MONTH(s."invoice_date")),
                     COALESCE(
                         CASE TRIM(sku."CONSTUCTION")
                             WHEN '1' THEN 'Bias'

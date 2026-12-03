@@ -363,6 +363,9 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
     try:
         if is_hana:
             cursor = hana_conn.cursor()
+            from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
+            rep_2024_s, _ = get_rep_year_bounds(cursor, sap_schema, 2024)
+            start_2024 = rep_2024_s or "2024-01-01"
 
             # Execute 2 fast separate queries for CurrentSales and SalesHistory (>= 2024)
             # Memory-safe and eliminates HANA UNION memory limits!
@@ -385,9 +388,11 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
                         'UNKNOWN'
                     ) AS CONSTRUCTION_TYPE,
                     COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
-                    YEAR(s."invoice_date") AS SALES_YEAR,
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")) AS SALES_YEAR,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)), 2) AS TOTAL_SALES
                 FROM "{schema}"."{table_name}" s
+                LEFT JOIN "{schema}"."ZITR_DayAttribute_01_TR" da
+                    ON s."invoice_date" = da."Date_"
                 INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm 
                     ON (s."dealer_code" = cm."KUNNR" OR LPAD(TRIM(s."dealer_code"), 10, '0') = cm."KUNNR" OR LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
                 LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm 
@@ -400,9 +405,8 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
                     ON (TRIM(s."SKU") = TRIM(sku."MATNR"))
                 LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat 
                     ON (TRIM(sku."CAT_CODE") = TRIM(cat."CAT_CODE"))
-                WHERE ("distribution_channel" = '10' OR "distribution_channel" = 10)
-                  AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                  AND IFNULL(cm."KLABC", '') <> 'X'
+                WHERE __COMMON_SALES_FILTER__
+                  AND __COMMON_CUST_FILTER__
                   AND (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
                   AND s."invoice_date" IS NOT NULL
                   {extra_filter}
@@ -424,14 +428,14 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
                         'UNKNOWN'
                     ),
                     COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'UNKNOWN'),
-                    YEAR(s."invoice_date")
-            """
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date"))
+            """.replace("__COMMON_SALES_FILTER__", get_common_sales_where_clause("s", include_land1=True)).replace("__COMMON_CUST_FILTER__", get_common_customer_filter("cm"))
 
             # 1. CurrentSales (2026 active)
             sql_curr = base_query_template.format(
                 schema=sap_schema,
                 table_name="ZPVF_SD_CurrentSales_01_TR",
-                extra_filter="AND s.\"invoice_date\" >= '2024-01-01'"
+                extra_filter=f"AND s.\"invoice_date\" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')"
             )
             try:
                 cursor.execute(sql_curr)
@@ -443,7 +447,7 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
             sql_hist = base_query_template.format(
                 schema=sap_schema,
                 table_name="ZPVF_SD_SalesHistory_01_TR",
-                extra_filter="AND s.\"invoice_date\" >= '2024-01-01'"
+                extra_filter=f"AND s.\"invoice_date\" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')"
             )
             try:
                 cursor.execute(sql_hist)

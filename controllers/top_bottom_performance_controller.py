@@ -177,6 +177,10 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     else:
         return [], []
 
+    from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
+    if extra_filter and "KLABC" in extra_filter:
+        extra_filter = f'AND {get_common_customer_filter("cm")}'
+
     sql = f"""
         SELECT 
             {select_expr},
@@ -187,12 +191,10 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
             SELECT MAX(s_max."invoice_date") AS max_dt 
             FROM "{schema}"."{sales_view}" s_max
             WHERE s_max."invoice_date" IS NOT NULL
-              AND (s_max."distribution_channel" = '10' OR s_max."distribution_channel" = 10)
-              AND (s_max."indicator_cancel" IS NULL OR s_max."indicator_cancel" NOT IN ('X', 'Y', '1'))
+              AND {get_common_sales_where_clause("s_max", include_land1=True)}
         ) md
         WHERE s."invoice_date" BETWEEN ADD_DAYS(md.max_dt, -{day_offset}) AND md.max_dt
-          AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
-          AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
+          AND {get_common_sales_where_clause("s", include_land1=True)}
           {extra_filter}
         GROUP BY {group_by}
         HAVING SUM(COALESCE(s."ndp_value", 0)) > 0

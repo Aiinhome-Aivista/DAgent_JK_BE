@@ -546,30 +546,30 @@ def _build_sales_filter_query(cursor, is_hana, schema, user_db, zone=None, regio
     cust_val = str(customer_type).strip().upper() if customer_type and str(customer_type).strip().lower() != "all" else None
 
     if is_hana:
+        from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
         min_year = min(valid_years) if valid_years else 2024
-        start_date = f"'{min_year}-01-01'"
+        rep_s, _ = get_rep_year_bounds(cursor, schema, min_year)
+        start_date = f"'{rep_s}'" if rep_s else f"'{min_year}-01-01'"
+        sales_filter = get_common_sales_where_clause("s", include_land1=True)
 
         if valid_years and all(y <= 2025 for y in valid_years):
             sales_source = f"""
-                SELECT "dealer_code", "invoice_date", "ndp_value", "taxable_value", "invoice_value"
-                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-                WHERE "distribution_channel" = '10'
-                  AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                  AND "invoice_date" >= {start_date}
+                SELECT s."dealer_code", s."invoice_date", s."ndp_value", s."taxable_value", s."invoice_value"
+                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                WHERE {sales_filter}
+                  AND s."invoice_date" >= {start_date}
             """
         else:
             sales_source = f"""
-                SELECT "dealer_code", "invoice_date", "ndp_value", "taxable_value", "invoice_value"
-                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-                WHERE "distribution_channel" = '10'
-                  AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                  AND "invoice_date" >= {start_date}
+                SELECT s."dealer_code", s."invoice_date", s."ndp_value", s."taxable_value", s."invoice_value"
+                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                WHERE {sales_filter}
+                  AND s."invoice_date" >= {start_date}
                 UNION ALL
-                SELECT "dealer_code", "invoice_date", "ndp_value", "taxable_value", "invoice_value"
-                FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-                WHERE "distribution_channel" = '10'
-                  AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                  AND "invoice_date" >= {start_date}
+                SELECT s."dealer_code", s."invoice_date", s."ndp_value", s."taxable_value", s."invoice_value"
+                FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
+                WHERE {sales_filter}
+                  AND s."invoice_date" >= {start_date}
             """
 
         where_clauses = ["s.\"invoice_date\" IS NOT NULL"]
@@ -963,28 +963,33 @@ def bulk_sync_year_wise_sales_comparison(mysql_conn, session_id: str, user_id=No
     try:
         if is_hana:
             cursor = hana_conn.cursor()
+            from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
+            rep_2024_s, _ = get_rep_year_bounds(cursor, sap_schema, 2024)
+            start_2024 = rep_2024_s or "2024-01-01"
+            bulk_sales_filter = get_common_sales_where_clause("s", include_land1=True)
+            bulk_cust_filter = get_common_customer_filter("cm")
             bulk_sql = f"""
                 SELECT
                     COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN') AS ZONE_CODE,
                     COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(TRIM(cm."BZIRK"), ''), 'UNKNOWN') AS REGION_CODE,
                     COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
                     COALESCE(NULLIF(TRIM(cm."CH_TYPE"), ''), 'UNKNOWN') AS CUSTOMER_TYPE,
-                    YEAR(s."invoice_date") AS SALES_YEAR,
-                    MONTH(s."invoice_date") AS MONTH_NO,
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")) AS SALES_YEAR,
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT), MONTH(s."invoice_date")) AS MONTH_NO,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)), 2) AS TOTAL_SALES
                 FROM (
-                    SELECT "dealer_code", "invoice_date", "ndp_value", "taxable_value", "invoice_value"
-                    FROM "{sap_schema}"."ZPVF_SD_SalesHistory_01_TR"
-                    WHERE "distribution_channel" = '10'
-                      AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                      AND "invoice_date" >= '2024-01-01'
+                    SELECT s."dealer_code", s."invoice_date", s."ndp_value", s."taxable_value", s."invoice_value"
+                    FROM "{sap_schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                    WHERE {bulk_sales_filter}
+                      AND s."invoice_date" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')
                     UNION ALL
-                    SELECT "dealer_code", "invoice_date", "ndp_value", "taxable_value", "invoice_value"
-                    FROM "{sap_schema}"."ZPVF_SD_CurrentSales_01_TR"
-                    WHERE "distribution_channel" = '10'
-                      AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
-                      AND "invoice_date" >= '2024-01-01'
+                    SELECT s."dealer_code", s."invoice_date", s."ndp_value", s."taxable_value", s."invoice_value"
+                    FROM "{sap_schema}"."ZPVF_SD_CurrentSales_01_TR" s
+                    WHERE {bulk_sales_filter}
+                      AND s."invoice_date" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')
                 ) s
+                LEFT JOIN "{sap_schema}"."ZITR_DayAttribute_01_TR" da
+                    ON s."invoice_date" = da."Date_"
                 INNER JOIN "{sap_schema}"."ZIVF_CustomerMaster_01_MD" cm 
                     ON (s."dealer_code" = cm."KUNNR" OR LPAD(TRIM(s."dealer_code"), 10, '0') = cm."KUNNR" OR LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
                 LEFT JOIN "{sap_schema}"."ZIVF_TerritoryMaster_01_TR" tm 
@@ -993,15 +998,15 @@ def bulk_sync_year_wise_sales_comparison(mysql_conn, session_id: str, user_id=No
                     ON (tm."REGIO" = rm."region_code" OR TRIM(tm."REGIO") = TRIM(rm."region_code"))
                 LEFT JOIN "{sap_schema}"."ZIVF_ZoneMaster_01_TR" zm 
                     ON (COALESCE(tm."P_ZONE", rm."zone_code") = zm."P_ZONE")
-                WHERE IFNULL(cm."KLABC", '') <> 'X'
+                WHERE {bulk_cust_filter}
                   AND s."invoice_date" IS NOT NULL
                 GROUP BY 
                     COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
                     COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(TRIM(cm."BZIRK"), ''), 'UNKNOWN'),
                     COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
                     COALESCE(NULLIF(TRIM(cm."CH_TYPE"), ''), 'UNKNOWN'),
-                    YEAR(s."invoice_date"),
-                    MONTH(s."invoice_date")
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")),
+                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT), MONTH(s."invoice_date"))
             """
             cursor.execute(bulk_sql)
             raw_rows = fetchall_dict(cursor)

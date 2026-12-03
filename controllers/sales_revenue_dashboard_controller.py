@@ -319,11 +319,18 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
     """
     from helper.sap_connection import sanitize_and_execute_hana
     from helper.sap_connection import detect_sales_dates
+    from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
 
     det_year, _, _ = detect_sales_dates(cursor, schema)
     curr_year = det_year or datetime.now().year
-    start_year_date = f"{curr_year}-01-01"
+    rep_s, rep_e = get_rep_year_bounds(cursor, schema, curr_year)
+    start_year_date = rep_s or f"{curr_year}-01-01"
+    end_year_cond_s = f"AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
+    end_year_cond_cs = f"AND cs.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
     plan_year_like = f"{curr_year}%"
+    sales_filter_s = get_common_sales_where_clause("s", include_land1=True)
+    sales_filter_cs = get_common_sales_where_clause("cs", include_land1=True)
+    cust_filter_c = get_common_customer_filter("C")
 
     norm_zone_code = _normalize_zone_code(zone)
     norm_zone_name = _normalize_zone_name(zone)
@@ -339,7 +346,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             LPAD(TO_NVARCHAR(C."KUNNR"), 10, '0') AS CUSTOMER_CODE,
             TRIM(C."BZIRK") AS BZIRK
         FROM "{schema}"."ZIVF_CustomerMaster_01_MD" C
-        WHERE IFNULL(C."KLABC", '') <> 'X'
+        WHERE {cust_filter_c}
     ),
     TERRITORY_MAP AS
     (
@@ -364,17 +371,17 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             LPAD(TRIM(S."dealer_code"), 10, '0') AS CUSTOMER_CODE,
             COALESCE(S."ndp_value", 0) AS SALES_VALUE
         FROM (
-            SELECT "dealer_code", "ndp_value", "distribution_channel", "indicator_cancel", "invoice_date", "invoice_number"
-            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-            WHERE "distribution_channel" = '10'
-              AND IFNULL("indicator_cancel", '') NOT IN ('X', 'Y', '1')
-              AND "invoice_date" >= '{start_year_date}'
+            SELECT s."dealer_code", s."ndp_value", s."distribution_channel", s."indicator_cancel", s."invoice_date", s."invoice_number"
+            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+            WHERE {sales_filter_s}
+              AND s."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
+              {end_year_cond_s}
             UNION ALL
             SELECT cs."dealer_code", cs."ndp_value", cs."distribution_channel", cs."indicator_cancel", cs."invoice_date", cs."invoice_number"
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
-            WHERE cs."distribution_channel" = '10'
-              AND IFNULL(cs."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-              AND cs."invoice_date" >= '{start_year_date}'
+            WHERE {sales_filter_cs}
+              AND cs."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
+              {end_year_cond_cs}
               AND NOT EXISTS (
                   SELECT 1 FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" sh 
                   WHERE sh."invoice_number" = cs."invoice_number"
