@@ -2121,45 +2121,61 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             SELECT {sales_cols}
             FROM "{schema}"."{curr_view}" s
             WHERE s."invoice_date" >= '{year_start}' AND s."invoice_date" >= '{boundary_date}'
+              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
             UNION ALL
             SELECT {sales_cols}
             FROM "{schema}"."{hist_view}" s
             WHERE s."invoice_date" >= '{year_start}' AND s."invoice_date" < '{boundary_date}'
+              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
     elif curr_view:
         sales_source = f'''(
             SELECT {sales_cols}
             FROM "{schema}"."{curr_view}" s
             WHERE s."invoice_date" >= '{year_start}'
+              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
     else:
         sales_source = f'''(
             SELECT {sales_cols}
             FROM "{schema}"."{hist_view}" s
             WHERE s."invoice_date" >= '{year_start}'
+              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
 
     print(f"[CoreKPI-HANA] Rolling date window: Max Date = {max_dt_str}, Last 30 Days = {dt_30d_str} to {max_dt_str}, Prev 30 Days = {dt_60d_str} to {dt_31d_prev_str}", flush=True)
 
-    # Pruned Sales Sources for Last 30 Days and Last 60 Days (Pushes date filter down directly to HANA partitions)
+    # Pruned Sales Sources for Last 30 Days and Last 60 Days (Pushes date + channel + cancel filters down directly to HANA partitions)
     if curr_view and hist_view:
         sales_source_30d = f'''(
             SELECT {sales_cols}
             FROM "{schema}"."{curr_view}" s
             WHERE s."invoice_date" >= '{dt_30d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" >= '{boundary_date}'
+              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
             UNION ALL
             SELECT {sales_cols}
             FROM "{schema}"."{hist_view}" s
             WHERE s."invoice_date" >= '{dt_30d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" < '{boundary_date}'
+              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
         sales_source_60d = f'''(
             SELECT {sales_cols}
             FROM "{schema}"."{curr_view}" s
             WHERE s."invoice_date" >= '{dt_60d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" >= '{boundary_date}'
+              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
             UNION ALL
             SELECT {sales_cols}
             FROM "{schema}"."{hist_view}" s
             WHERE s."invoice_date" >= '{dt_60d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" < '{boundary_date}'
+              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
+              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
     elif curr_view:
         sales_source_30d = f'''(
@@ -2985,28 +3001,27 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         tgt_val_col = 'st."PLAN_VALUE"'
         tgt_qty_col = 'st."ORG_PLAN"'
 
-        # Match target to the period/months present in sales fact view
-        tgt_period_filter = f'WHERE st."YMONTH" IN (SELECT DISTINCT TO_VARCHAR(s."invoice_date", \'YYYYMM\') FROM {sales_source} s WHERE s."invoice_date" IS NOT NULL)'
-
-        # Check if period filter matches rows; if not, fallback gracefully
-        test_cnt = 0
+        # Materialize distinct YYYYMM once in Python so target queries do not re-scan sales_source 6 times
+        tgt_period_filter = ''
         try:
-            cur.execute(f'SELECT COUNT(*) FROM "{schema}"."{target_view}" st {tgt_period_filter}')
-            row_cnt = cur.fetchone()
-            test_cnt = row_cnt[0] if row_cnt else 0
-        except Exception:
-            pass
-
-        if test_cnt == 0:
-            # Fallback to matching year
-            tgt_period_filter = f'WHERE SUBSTR(st."YMONTH", 1, 4) IN (SELECT DISTINCT TO_VARCHAR(s."invoice_date", \'YYYY\') FROM {sales_source} s WHERE s."invoice_date" IS NOT NULL)'
-            try:
-                cur.execute(f'SELECT COUNT(*) FROM "{schema}"."{target_view}" st {tgt_period_filter}')
+            cur.execute(f'SELECT DISTINCT TO_VARCHAR(s."invoice_date", \'YYYYMM\') FROM {sales_source} s WHERE s."invoice_date" IS NOT NULL')
+            ym_vals = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
+            if ym_vals:
+                ym_in = ", ".join(f"'{ym}'" for ym in sorted(ym_vals))
+                cur.execute(f'SELECT COUNT(*) FROM "{schema}"."{target_view}" st WHERE st."YMONTH" IN ({ym_in})')
                 row_cnt = cur.fetchone()
-                if not row_cnt or row_cnt[0] == 0:
-                    tgt_period_filter = ''
-            except Exception:
-                tgt_period_filter = ''
+                if row_cnt and row_cnt[0] > 0:
+                    tgt_period_filter = f'WHERE st."YMONTH" IN ({ym_in})'
+                else:
+                    yr_vals = sorted(list({ym[:4] for ym in ym_vals if len(ym) >= 4}))
+                    if yr_vals:
+                        yr_in = ", ".join(f"'{yr}'" for yr in yr_vals)
+                        cur.execute(f'SELECT COUNT(*) FROM "{schema}"."{target_view}" st WHERE SUBSTR(st."YMONTH", 1, 4) IN ({yr_in})')
+                        row_cnt = cur.fetchone()
+                        if row_cnt and row_cnt[0] > 0:
+                            tgt_period_filter = f'WHERE SUBSTR(st."YMONTH", 1, 4) IN ({yr_in})'
+        except Exception:
+            tgt_period_filter = ''
 
         # 1. Total Target Value (aligned to period)
         run("total_target_value", f"""

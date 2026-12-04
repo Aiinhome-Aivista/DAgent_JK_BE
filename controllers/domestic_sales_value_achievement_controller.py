@@ -248,9 +248,15 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
         CROSS JOIN BOUNDARY B
+        CROSS JOIN DATE_PARAMS D
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
           AND "SPART" IN ('10', '20')
           AND COALESCE("indicator_cancel", '') <> 'X'
+          AND (
+              ("invoice_date" >= D.PREVIOUS_MONTH_START AND "invoice_date" < D.PREVIOUS_MONTH_END)
+              OR
+              ("invoice_date" >= D.CURRENT_MONTH_START AND "invoice_date" < D.CURRENT_MTD_END)
+          )
           AND "invoice_date" < B.MIN_CURR_DATE
 
         UNION ALL
@@ -269,9 +275,15 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             cs."LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
         CROSS JOIN BOUNDARY B
+        CROSS JOIN DATE_PARAMS D
         WHERE (cs."distribution_channel" IN ('10', '50') OR cs."distribution_channel" IN (10, 50))
           AND cs."SPART" IN ('10', '20')
           AND COALESCE(cs."indicator_cancel", '') <> 'X'
+          AND (
+              (cs."invoice_date" >= D.PREVIOUS_MONTH_START AND cs."invoice_date" < D.PREVIOUS_MONTH_END)
+              OR
+              (cs."invoice_date" >= D.CURRENT_MONTH_START AND cs."invoice_date" < D.CURRENT_MTD_END)
+          )
           AND cs."invoice_date" >= B.MIN_CURR_DATE
     ),
 

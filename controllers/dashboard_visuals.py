@@ -2586,6 +2586,22 @@ def default_dashboard_metrics_controller(get_db_connection):
             cursor = hana_conn.cursor()
             user_db = sap_schema
             table_columns = get_sap_table_columns(conn, hana_conn, user_db, session_id)
+            # Upgrade date_cond to use SAP HANA REP_MONTH / FIN_YEAR from ZITR_DayAttribute_01_TR
+            if start_date and end_date:
+                pass
+            elif year_param and cleaned_months:
+                ym_in = ", ".join(f"'{int(year_param)}{str(m).zfill(2)}'" for m in cleaned_months)
+                date_cond = f't."invoice_date" IN (SELECT "Date_" FROM "{user_db}"."ZITR_DayAttribute_01_TR" WHERE CAST("REP_MONTH" AS VARCHAR) IN ({ym_in}))'
+            elif year_param:
+                from helper.sales_filter_helper import get_rep_year_bounds
+                rep_s, rep_e = get_rep_year_bounds(cursor, user_db, int(year_param))
+                if rep_s and rep_e:
+                    date_cond = f"t.\"invoice_date\" >= '{rep_s}' AND t.\"invoice_date\" <= '{rep_e}'"
+                elif rep_s:
+                    date_cond = f"t.\"invoice_date\" >= '{rep_s}'"
+            elif cleaned_months:
+                months_in = ", ".join(str(m) for m in cleaned_months)
+                date_cond = f't."invoice_date" IN (SELECT "Date_" FROM "{user_db}"."ZITR_DayAttribute_01_TR" WHERE CAST(SUBSTRING(CAST("REP_MONTH" AS VARCHAR), 5, 2) AS INT) IN ({months_in}))'
         else:
             cursor = _get_dict_cursor(conn)
 
@@ -2972,7 +2988,14 @@ def default_dashboard_metrics_controller(get_db_connection):
                     cust_tbl_rev = find_table(["zivfcustomermaster", "customermaster", "customer"])
 
                     rev_q = f"""
-                    WITH base AS (
+                    WITH BOUNDARY AS (
+                        SELECT COALESCE(MIN("{_c_date}"), '9999-12-31') AS MIN_CURR_DATE
+                        FROM {q_tbl(curr_sales_tbl)}
+                        WHERE CAST("{_c_dc}" AS NVARCHAR(10)) IN ('10', '50')
+                          AND "SPART" IN ('10', '20')
+                          AND COALESCE("{_c_canc}", '') NOT IN ('X', 'Y', '1')
+                    ),
+                    base AS (
                         SELECT
                             "{_h_inv}"  AS "invoice_number",
                             "{_h_plt}"  AS "plant",
@@ -2981,8 +3004,14 @@ def default_dashboard_metrics_controller(get_db_connection):
                             "{_h_date}" AS "invoice_date",
                             "{_h_dc}"   AS "distribution_channel",
                             "{_h_canc}" AS "indicator_cancel",
+                            "LAND1"     AS "LAND1",
                             "{_h_rev}"  AS "invoice_value"
                         FROM {q_tbl(hist_sales_tbl)}
+                        CROSS JOIN BOUNDARY B
+                        WHERE CAST("{_h_dc}" AS NVARCHAR(10)) IN ('10', '50')
+                          AND "SPART" IN ('10', '20')
+                          AND COALESCE("{_h_canc}", '') NOT IN ('X', 'Y', '1')
+                          AND "{_h_date}" < B.MIN_CURR_DATE
                         UNION ALL
                         SELECT
                             "{_c_inv}"  AS "invoice_number",
@@ -2992,17 +3021,26 @@ def default_dashboard_metrics_controller(get_db_connection):
                             "{_c_date}" AS "invoice_date",
                             "{_c_dc}"   AS "distribution_channel",
                             "{_c_canc}" AS "indicator_cancel",
+                            "LAND1"     AS "LAND1",
                             "{_c_rev}"  AS "invoice_value"
                         FROM {q_tbl(curr_sales_tbl)}
+                        CROSS JOIN BOUNDARY B
+                        WHERE CAST("{_c_dc}" AS NVARCHAR(10)) IN ('10', '50')
+                          AND "SPART" IN ('10', '20')
+                          AND COALESCE("{_c_canc}", '') NOT IN ('X', 'Y', '1')
+                          AND "{_c_date}" >= B.MIN_CURR_DATE
                     )
                     SELECT
                         ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS total_sales_revenue,
                         MIN(YEAR(t."invoice_date")) AS min_yr,
                         MAX(YEAR(t."invoice_date")) AS max_yr
                     FROM base t
-                    WHERE CAST(t."distribution_channel" AS NVARCHAR(10)) = '10'
-                      AND COALESCE(t."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                      AND {date_cond}
+                    WHERE {date_cond}
+                      AND (
+                          (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                          OR
+                          (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
+                      )
                     """
 
                     # NOT EXISTS: exclude invoices present in CancelledSalesInvoice
@@ -3010,7 +3048,7 @@ def default_dashboard_metrics_controller(get_db_connection):
                         rev_q += f"""
                       AND NOT EXISTS (
                           SELECT 1 FROM {q_tbl(canc_tbl_rev)} c
-                          WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) = '10'
+                          WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
                             AND c."invoice_number" = t."invoice_number"
                             AND c."plant"          = t."plant"
                             AND c."FKART"          = t."FKART"
@@ -3097,18 +3135,35 @@ def default_dashboard_metrics_controller(get_db_connection):
                         cat_desc2 = check_col(table_columns.get(cat_tbl, {}), ["cat_desc", "catdesc", "category_desc", "category_name", "cat_name"]) or "CAT_DESC"
 
                         q_tyre_hana = f"""
-WITH base AS (
+WITH BOUNDARY AS (
+    SELECT COALESCE(MIN("{_c_date2}"), '9999-12-31') AS MIN_CURR_DATE
+    FROM {q_tbl(curr_sales_tbl)}
+    WHERE CAST("{_c_dc2}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_c_canc2}", '') NOT IN ('X', 'Y', '1')
+),
+base AS (
     SELECT "{_h_inv2}" AS "invoice_number", "{_h_plt2}" AS "plant", "{_h_fk2}" AS "FKART",
            "{_h_cust2}" AS "dealer_code", "{_h_date2}" AS "invoice_date",
            "{_h_dc2}" AS "distribution_channel", "{_h_canc2}" AS "indicator_cancel",
-           "{_h_sku2}" AS "SKU", "{_h_rev2}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_h_sku2}" AS "SKU", "{_h_rev2}" AS "invoice_value"
     FROM {q_tbl(hist_sales_tbl)}
+    CROSS JOIN BOUNDARY B
+    WHERE CAST("{_h_dc2}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_h_canc2}", '') NOT IN ('X', 'Y', '1')
+      AND "{_h_date2}" < B.MIN_CURR_DATE
     UNION ALL
     SELECT "{_c_inv2}" AS "invoice_number", "{_c_plt2}" AS "plant", "{_c_fk2}" AS "FKART",
            "{_c_cust2}" AS "dealer_code", "{_c_date2}" AS "invoice_date",
            "{_c_dc2}" AS "distribution_channel", "{_c_canc2}" AS "indicator_cancel",
-           "{_c_sku2}" AS "SKU", "{_c_rev2}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_c_sku2}" AS "SKU", "{_c_rev2}" AS "invoice_value"
     FROM {q_tbl(curr_sales_tbl)}
+    CROSS JOIN BOUNDARY B
+    WHERE CAST("{_c_dc2}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_c_canc2}", '') NOT IN ('X', 'Y', '1')
+      AND "{_c_date2}" >= B.MIN_CURR_DATE
 )
 SELECT cat."{cat_desc2}" AS vehicle_type,
        ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS revenue
@@ -3116,16 +3171,20 @@ FROM base t
 JOIN {q_tbl(sku_tbl)} sk ON sk."{sku_mat2}" = t."SKU"
 LEFT JOIN (SELECT DISTINCT "{cat_code2}", "{cat_desc2}" FROM {q_tbl(cat_tbl)}) cat
     ON cat."{cat_code2}" = sk."{sku_cat2}"
-WHERE CAST(t."distribution_channel" AS NVARCHAR(10)) = '10'
-  AND COALESCE(t."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-  AND {date_cond}
+WHERE {date_cond}
+  AND (
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+      OR
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
+  )
+  AND (cat."{cat_code2}" IS NULL OR cat."{cat_code2}" NOT IN ('TR', 'NT', 'AL'))
   AND cat."{cat_desc2}" IS NOT NULL AND cat."{cat_desc2}" <> ''"""
 
                         if canc_tbl2:
                             q_tyre_hana += f"""
   AND NOT EXISTS (
       SELECT 1 FROM {q_tbl(canc_tbl2)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) = '10'
+      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
         AND c."invoice_number" = t."invoice_number"
         AND c."plant" = t."plant" AND c."FKART" = t."FKART"
   )"""
@@ -3283,39 +3342,60 @@ LIMIT 1""".replace('\"{cat_desc2_alias}\"', f'"{cat_desc2}"')
                         r_code3 = check_col(table_columns.get(reg_tbl, {}), ["region_code", "region", "regio"]) or "region_code"
 
                         q_region_hana = f"""
-WITH base AS (
+WITH BOUNDARY AS (
+    SELECT COALESCE(MIN("{_c_date3}"), '9999-12-31') AS MIN_CURR_DATE
+    FROM {q_tbl(curr_sales_tbl)}
+    WHERE CAST("{_c_dc3}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_c_canc3}", '') NOT IN ('X', 'Y', '1')
+),
+base AS (
     SELECT "{_h_inv3}" AS "invoice_number", "{_h_plt3}" AS "plant", "{_h_fk3}" AS "FKART",
            "{_h_cust3}" AS "dealer_code", "{_h_date3}" AS "invoice_date",
            "{_h_dc3}" AS "distribution_channel", "{_h_canc3}" AS "indicator_cancel",
-           "{_h_rev3}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_h_rev3}" AS "invoice_value"
     FROM {q_tbl(hist_sales_tbl)}
+    CROSS JOIN BOUNDARY B
+    WHERE CAST("{_h_dc3}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_h_canc3}", '') NOT IN ('X', 'Y', '1')
+      AND "{_h_date3}" < B.MIN_CURR_DATE
     UNION ALL
     SELECT "{_c_inv3}" AS "invoice_number", "{_c_plt3}" AS "plant", "{_c_fk3}" AS "FKART",
            "{_c_cust3}" AS "dealer_code", "{_c_date3}" AS "invoice_date",
            "{_c_dc3}" AS "distribution_channel", "{_c_canc3}" AS "indicator_cancel",
-           "{_c_rev3}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_c_rev3}" AS "invoice_value"
     FROM {q_tbl(curr_sales_tbl)}
+    CROSS JOIN BOUNDARY B
+    WHERE CAST("{_c_dc3}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_c_canc3}", '') NOT IN ('X', 'Y', '1')
+      AND "{_c_date3}" >= B.MIN_CURR_DATE
 )
 SELECT rm."{r_name3}" AS region_name,
        ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS revenue
 FROM base t
 JOIN (
-    SELECT DISTINCT LTRIM("KUNNR", '0') AS "KUNNR", TRIM("BZIRK") AS "BZIRK"
+    SELECT LTRIM("KUNNR", '0') AS "KUNNR", MAX(TRIM("BZIRK")) AS "BZIRK"
     FROM {q_tbl(cust_tbl3)}
-    WHERE "VTWEG" = '10'
+    WHERE COALESCE("KLABC", '') <> 'X'
+    GROUP BY LTRIM("KUNNR", '0')
 ) cm ON cm."KUNNR" = LTRIM(t."dealer_code", '0')
 JOIN {q_tbl(terr_tbl)} tm ON tm."BZIRK" = cm."BZIRK"
 JOIN {q_tbl(reg_tbl)} rm ON rm."{r_code3}" = tm."REGIO"
-WHERE CAST(t."distribution_channel" AS NVARCHAR(10)) = '10'
-  AND COALESCE(t."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-  AND {date_cond}
+WHERE {date_cond}
+  AND (
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+      OR
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
+  )
   AND rm."{r_name3}" IS NOT NULL AND rm."{r_name3}" <> ''"""
 
                         if canc_tbl3:
                             q_region_hana += f"""
   AND NOT EXISTS (
       SELECT 1 FROM {q_tbl(canc_tbl3)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) = '10'
+      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
         AND c."invoice_number" = t."invoice_number"
         AND c."plant" = t."plant" AND c."FKART" = t."FKART"
   )"""
@@ -3490,29 +3570,41 @@ WITH base AS (
     SELECT "{_h_inv4}" AS "invoice_number", "{_h_plt4}" AS "plant", "{_h_fk4}" AS "FKART",
            "{_h_cust4}" AS "dealer_code", "{_h_date4}" AS "invoice_date",
            "{_h_dc4}" AS "distribution_channel", "{_h_canc4}" AS "indicator_cancel",
-           "{_h_rev4}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_h_rev4}" AS "invoice_value"
     FROM {q_tbl(hist_sales_tbl)}
     WHERE "{_h_date4}" < '{boundary_date_yoy}'
+      AND CAST("{_h_dc4}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_h_canc4}", '') NOT IN ('X', 'Y', '1')
     UNION ALL
     SELECT "{_c_inv4}" AS "invoice_number", "{_c_plt4}" AS "plant", "{_c_fk4}" AS "FKART",
            "{_c_cust4}" AS "dealer_code", "{_c_date4}" AS "invoice_date",
            "{_c_dc4}" AS "distribution_channel", "{_c_canc4}" AS "indicator_cancel",
-           "{_c_rev4}" AS "invoice_value"
+           "LAND1" AS "LAND1", "{_c_rev4}" AS "invoice_value"
     FROM {q_tbl(curr_sales_tbl)}
     WHERE "{_c_date4}" >= '{boundary_date_yoy}'
+      AND CAST("{_c_dc4}" AS NVARCHAR(10)) IN ('10', '50')
+      AND "SPART" IN ('10', '20')
+      AND COALESCE("{_c_canc4}", '') NOT IN ('X', 'Y', '1')
 )
-SELECT YEAR(t."invoice_date") AS yr,
+SELECT CAST(da."FIN_YEAR" AS INT) AS yr,
        ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS revenue
 FROM base t
-WHERE CAST(t."distribution_channel" AS NVARCHAR(10)) = '10'
-  AND COALESCE(t."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-  AND t."invoice_date" >= '2020-01-01'"""
+INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da
+    ON t."invoice_date" = da."Date_"
+WHERE (
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+      OR
+      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
+  )
+  AND t."invoice_date" >= '2020-01-01'
+  AND da."FIN_YEAR" IS NOT NULL"""
 
                     if canc_tbl4:
                         q_yoy_hana += f"""
   AND NOT EXISTS (
       SELECT 1 FROM {q_tbl(canc_tbl4)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) = '10'
+      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
         AND c."invoice_number" = t."invoice_number"
         AND c."plant" = t."plant" AND c."FKART" = t."FKART"
   )"""
@@ -3527,7 +3619,7 @@ WHERE CAST(t."distribution_channel" AS NVARCHAR(10)) = '10'
                         q_yoy_hana += hana_geo_exists_sales
 
                     q_yoy_hana += """
-GROUP BY YEAR(t."invoice_date")
+GROUP BY CAST(da."FIN_YEAR" AS INT)
 ORDER BY yr DESC"""
 
                     execute_query(cursor, q_yoy_hana, is_hana=True)
@@ -3621,29 +3713,40 @@ ORDER BY yr DESC"""
             cm_geo_join = hana_geo_join_cm
             cm_geo_where = hana_geo_where_cm
 
-            # 5. Billing Scope (Distinct customers billed in operational year e.g. 2026 with valid distribution channel 10)
+            # 5. Billing Scope (Distinct customers billed in operational FIN_YEAR with Replacement 10/50, SPART 10/20, LAND1)
             try:
                 boundary_date_bscope = get_rolling_sales_boundary(cursor, user_db)
                 q_bscope_h = f"""
                 SELECT COUNT(DISTINCT s."dealer_code") AS cust_count
                 FROM (
-                    SELECT "dealer_code", "distribution_channel", "indicator_cancel", "invoice_number", "plant", "FKART", "invoice_date"
+                    SELECT "dealer_code", "distribution_channel", "indicator_cancel", "invoice_number", "plant", "FKART", "invoice_date", "LAND1"
                     FROM {q_tbl(hist_sales_tbl)}
                     WHERE "invoice_date" < '{boundary_date_bscope}'
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                     UNION ALL
-                    SELECT "dealer_code", "distribution_channel", "indicator_cancel", "invoice_number", "plant", "FKART", "invoice_date"
+                    SELECT "dealer_code", "distribution_channel", "indicator_cancel", "invoice_number", "plant", "FKART", "invoice_date", "LAND1"
                     FROM {q_tbl(curr_sales_tbl)}
                     WHERE "invoice_date" >= '{boundary_date_bscope}'
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                 ) s
-                WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
-                  AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                  AND s."invoice_date" >= '{target_yr_str}-01-01'
+                INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da
+                    ON s."invoice_date" = da."Date_"
+                WHERE CAST(da."FIN_YEAR" AS VARCHAR) = '{target_yr_str}'
+                  AND (
+                      (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                      OR
+                      (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
+                  )
                 """
                 if canc_tbl_h:
                     q_bscope_h += f"""
                   AND NOT EXISTS (
                       SELECT 1 FROM {q_tbl(canc_tbl_h)} c
-                      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) = '10'
+                      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
                         AND c."invoice_number" = s."invoice_number"
                         AND c."plant" = s."plant" AND c."FKART" = s."FKART"
                   )"""
@@ -4461,33 +4564,65 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
 
         # 3. Fast bulk aggregations by (YEAR, MONTH)
         m_names = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        active_years = [2026, 2025, 2024]
+        curr_yr_now = datetime.now().year
+        active_years = [curr_yr_now, curr_yr_now - 1, curr_yr_now - 2]
 
-        # Monthly revenues: {(year, month): total_revenue_cr}
+        # Monthly revenues: {(rep_year, rep_month): total_revenue_cr}
         monthly_rev = {}
-        # Monthly top tyre: {(year, month): tyre_type}
+        # FIN_YEAR revenues: {fin_year: total_revenue_cr}
+        fin_year_rev = {}
+        # Monthly top tyre: {(rep_year, rep_month): tyre_type}
         monthly_top_tyre = {}
-        # Monthly leading region: {(year, month): region_name}
+        # FIN_YEAR top tyre: {fin_year: tyre_type}
+        fin_year_top_tyre = {}
+        # Monthly leading region: {(rep_year, rep_month): region_name}
         monthly_lead_reg = {}
+        # FIN_YEAR leading region: {fin_year: region_name}
+        fin_year_lead_reg = {}
 
         if is_hana:
-            # Query 1: Monthly Total Sales Revenue (Fast group-by query)
+            # Query 1: Monthly & FIN_YEAR Total Sales Revenue (REP_MONTH + FIN_YEAR + Replacement 10/50 + SPART 10/20 + LAND1 + BOUNDARY)
             rev_q = f"""
+                WITH BOUNDARY AS (
+                    SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
+                    FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    WHERE CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
+                )
                 SELECT
-                    YEAR(s."invoice_date") AS YR,
-                    MONTH(s."invoice_date") AS MO,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT) AS YR,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO,
+                    CAST(da."FIN_YEAR" AS INT) AS FY,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)) / 10000000, 2) AS TOTAL_REV
                 FROM (
-                    SELECT "invoice_date", "ndp_value", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
-                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -3)
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -4)
+                      AND "invoice_date" < B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                     UNION ALL
-                    SELECT "invoice_date", "ndp_value", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                 ) s
-                WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
-                  AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date")
+                INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                WHERE (
+                    (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                    OR
+                    (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
+                )
+                  AND da."REP_MONTH" IS NOT NULL AND da."FIN_YEAR" IS NOT NULL
+                GROUP BY CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT),
+                         CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT),
+                         CAST(da."FIN_YEAR" AS INT)
                 ORDER BY YR DESC, MO ASC
             """
             try:
@@ -4495,76 +4630,148 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 for r in cursor.fetchall():
                     y = int(r[0]) if r[0] else None
                     m = int(r[1]) if r[1] else None
-                    v = float(r[2]) if r[2] is not None else 0.0
+                    fy = int(r[2]) if r[2] else None
+                    v = float(r[3]) if r[3] is not None else 0.0
                     if y and m:
-                        monthly_rev[(y, m)] = v
+                        monthly_rev[(y, m)] = round(monthly_rev.get((y, m), 0.0) + v, 2)
+                    if fy:
+                        fin_year_rev[fy] = round(fin_year_rev.get(fy, 0.0) + v, 2)
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA revenue aggregation error: {e}", flush=True)
 
-            # Query 2: Monthly Top Tyre
+            # Query 2: Monthly & FIN_YEAR Top Tyre (REP_MONTH + FIN_YEAR + Replacement 10/50 + SPART 10/20 + LAND1 + Tyre-only SKU + BOUNDARY)
             tyre_q = f"""
+                WITH BOUNDARY AS (
+                    SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
+                    FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    WHERE CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
+                )
                 SELECT
-                    YEAR(s."invoice_date") AS YR,
-                    MONTH(s."invoice_date") AS MO,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT) AS YR,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO,
+                    CAST(da."FIN_YEAR" AS INT) AS FY,
                     COALESCE(NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'TBR') AS TYRE_TYPE,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)) / 10000000, 2) AS TOTAL_REV
                 FROM (
-                    SELECT "invoice_date", "ndp_value", "SKU", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "SKU", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
-                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -3)
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -4)
+                      AND "invoice_date" < B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                     UNION ALL
-                    SELECT "invoice_date", "ndp_value", "SKU", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "SKU", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                 ) s
+                INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
                 LEFT JOIN "{user_db}"."ZIVR_SKUMaster_01_TR" sku ON TRIM(s."SKU") = TRIM(sku."MATNR")
-                WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
-                  AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), sku."TYRE_TYPE"
+                WHERE (
+                    (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                    OR
+                    (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
+                )
+                  AND da."REP_MONTH" IS NOT NULL AND da."FIN_YEAR" IS NOT NULL
+                  AND (sku."CAT_CODE" IS NULL OR TRIM(sku."CAT_CODE") NOT IN ('TR', 'NT', 'AL'))
+                GROUP BY CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT),
+                         CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT),
+                         CAST(da."FIN_YEAR" AS INT),
+                         sku."TYRE_TYPE"
                 ORDER BY YR DESC, MO ASC, TOTAL_REV DESC
             """
             try:
                 cursor.execute(tyre_q)
+                fy_tyre_totals = {}
                 for r in cursor.fetchall():
                     y = int(r[0]) if r[0] else None
                     m = int(r[1]) if r[1] else None
-                    t_type = str(r[2]).strip() if r[2] else "TBR"
+                    fy = int(r[2]) if r[2] else None
+                    t_type = str(r[3]).strip() if r[3] else "TBR"
+                    v = float(r[4]) if r[4] is not None else 0.0
                     if y and m and (y, m) not in monthly_top_tyre:
                         monthly_top_tyre[(y, m)] = t_type
+                    if fy:
+                        fy_tyre_totals.setdefault(fy, {})[t_type] = fy_tyre_totals.get(fy, {}).get(t_type, 0.0) + v
+                for fy, t_map in fy_tyre_totals.items():
+                    if t_map:
+                        fin_year_top_tyre[fy] = max(t_map.items(), key=lambda kv: kv[1])[0]
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA tyre aggregation error: {e}", flush=True)
 
-            # Query 3: Monthly Leading Region
+            # Query 3: Monthly & FIN_YEAR Leading Region (REP_MONTH + FIN_YEAR + Replacement 10/50 + SPART 10/20 + LAND1 + BOUNDARY)
             reg_q = f"""
+                WITH BOUNDARY AS (
+                    SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
+                    FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    WHERE CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
+                )
                 SELECT
-                    YEAR(s."invoice_date") AS YR,
-                    MONTH(s."invoice_date") AS MO,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT) AS YR,
+                    CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO,
+                    CAST(da."FIN_YEAR" AS INT) AS FY,
                     COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'JAIPUR') AS REGION_NAME,
                     ROUND(SUM(COALESCE(s."ndp_value", 0)) / 10000000, 2) AS TOTAL_REV
                 FROM (
-                    SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
-                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -3)
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -4)
+                      AND "invoice_date" < B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                     UNION ALL
-                    SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "indicator_cancel"
+                    SELECT "invoice_date", "ndp_value", "dealer_code", "distribution_channel", "LAND1"
                     FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    CROSS JOIN BOUNDARY B
+                    WHERE "invoice_date" >= B.MIN_CURR_DATE
+                      AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                      AND "SPART" IN ('10', '20')
+                      AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
                 ) s
+                INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
                 INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0')
                 LEFT JOIN "{user_db}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
                 LEFT JOIN "{user_db}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
-                WHERE CAST(s."distribution_channel" AS NVARCHAR(10)) = '10'
-                  AND COALESCE(s."indicator_cancel", '') NOT IN ('X', 'Y', '1')
-                  AND COALESCE(cm."KLABC", '') <> 'X'
-                GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), rm."region_name", rm."region_code"
+                WHERE COALESCE(cm."KLABC", '') <> 'X'
+                  AND da."REP_MONTH" IS NOT NULL AND da."FIN_YEAR" IS NOT NULL
+                  AND (
+                      (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                      OR
+                      (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
+                  )
+                GROUP BY CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT),
+                         CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT),
+                         CAST(da."FIN_YEAR" AS INT),
+                         rm."region_name", rm."region_code"
                 ORDER BY YR DESC, MO ASC, TOTAL_REV DESC
             """
             try:
                 cursor.execute(reg_q)
+                fy_reg_totals = {}
                 for r in cursor.fetchall():
                     y = int(r[0]) if r[0] else None
                     m = int(r[1]) if r[1] else None
-                    reg = str(r[2]).strip().upper() if r[2] else "JAIPUR"
+                    fy = int(r[2]) if r[2] else None
+                    reg = str(r[3]).strip().upper() if r[3] else "JAIPUR"
+                    v = float(r[4]) if r[4] is not None else 0.0
                     if y and m and (y, m) not in monthly_lead_reg:
                         monthly_lead_reg[(y, m)] = reg
+                    if fy:
+                        fy_reg_totals.setdefault(fy, {})[reg] = fy_reg_totals.get(fy, {}).get(reg, 0.0) + v
+                for fy, r_map in fy_reg_totals.items():
+                    if r_map:
+                        fin_year_lead_reg[fy] = max(r_map.items(), key=lambda kv: kv[1])[0]
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA region aggregation error: {e}", flush=True)
 
@@ -4576,10 +4783,10 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
         all_yrs = sorted(list(set([y for (y, m) in monthly_rev.keys()] + active_years)), reverse=True)
 
         for yr in all_yrs:
-            # A. Full Year Permutation (filter_{yr}_all_none_none)
+            # A. Full Year Permutation (filter_{yr}_all_none_none) using FIN_YEAR when available
             yr_months = [m for (y, m) in monthly_rev.keys() if y == yr]
-            yr_rev = round(sum(monthly_rev.get((yr, m), 0.0) for m in yr_months), 2)
-            prev_yr_rev = round(sum(monthly_rev.get((yr - 1, m), 0.0) for m in yr_months), 2)
+            yr_rev = round(fin_year_rev.get(yr, sum(monthly_rev.get((yr, m), 0.0) for m in yr_months)), 2)
+            prev_yr_rev = round(fin_year_rev.get(yr - 1, sum(monthly_rev.get((yr - 1, m), 0.0) for m in yr_months)), 2)
 
             yr_yoy_val = "N/A"
             if prev_yr_rev > 0:
@@ -4587,10 +4794,10 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 yr_yoy_val = f"{yoy_calc:+0.2f}%"
 
             yr_top_tyres = [monthly_top_tyre.get((yr, m)) for m in yr_months if (yr, m) in monthly_top_tyre]
-            yr_tyre = max(set(yr_top_tyres), key=yr_top_tyres.count) if yr_top_tyres else "TBR"
+            yr_tyre = fin_year_top_tyre.get(yr) or (max(set(yr_top_tyres), key=yr_top_tyres.count) if yr_top_tyres else "TBR")
 
             yr_regions = [monthly_lead_reg.get((yr, m)) for m in yr_months if (yr, m) in monthly_lead_reg]
-            yr_reg = max(set(yr_regions), key=yr_regions.count) if yr_regions else "JAIPUR"
+            yr_reg = fin_year_lead_reg.get(yr) or (max(set(yr_regions), key=yr_regions.count) if yr_regions else "JAIPUR")
 
             year_kpis = copy.deepcopy(base_metrics)
             year_kpis["metric_1"] = {
