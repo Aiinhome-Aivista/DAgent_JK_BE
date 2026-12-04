@@ -153,7 +153,7 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
     ensure_category_sales_table(mysql_conn)
     z_code = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else "ALL"
     r_code = str(region).strip() if region and str(region).strip().lower() not in ("all", "null", "none", "") else "ALL"
-    y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else "ALL"
+    y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else str(datetime.now().year)
     try:
         cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
         cur.execute("""
@@ -198,7 +198,7 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
         ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime('%Y-%m-%d %H:%M:%S')
         z_code = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else "ALL"
         r_code = str(region).strip() if region and str(region).strip().lower() not in ("all", "null", "none", "") else "ALL"
-        y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else "ALL"
+        y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else str(datetime.now().year)
         cur = mysql_conn.cursor()
         cur.execute(
             "DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s",

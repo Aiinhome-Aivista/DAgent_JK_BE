@@ -12,12 +12,23 @@ from helper.period_filter_helper import get_rep_month_bounds
 
 
 def get_rep_year_bounds(hana_cursor, schema, year):
-    """Returns (start_date_str, end_date_str) for an entire reporting year (YYYY01..YYYY12)."""
-    if not year or not str(year).strip().isdigit():
+    """Returns (start_date_str, end_date_str) for a Financial Year (April to March) via FIN_YEAR."""
+    if not hana_cursor or not schema or not year or not str(year).strip().isdigit():
         return None, None
-    yr_int = int(str(year).strip())
-    rep_s, _ = get_rep_month_bounds(hana_cursor, schema, f"{yr_int}01")
-    _, rep_e = get_rep_month_bounds(hana_cursor, schema, f"{yr_int}12")
+    yr_str = str(year).strip()
+    try:
+        hana_cursor.execute(
+            f'SELECT MIN("Date_"), MAX("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = ?',
+            (yr_str,)
+        )
+        row = hana_cursor.fetchone()
+        if row and row[0] and row[1]:
+            return str(row[0])[:10], str(row[1])[:10]
+    except Exception:
+        pass
+    yr_int = int(yr_str)
+    rep_s, _ = get_rep_month_bounds(hana_cursor, schema, f"{yr_int}04")
+    _, rep_e = get_rep_month_bounds(hana_cursor, schema, f"{yr_int + 1}03")
     return rep_s, rep_e
 
 
