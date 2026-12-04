@@ -2399,13 +2399,8 @@ def default_dashboard_metrics_controller(get_db_connection):
         "metric_5": {"label": "Achievement", "value": "N/A", "subtext": "Current achievement"},
         "metric_6": {"label": "Sales Target", "value": "N/A", "subtext": "Target sales"},
         "metric_7": {"label": "Sales Actual", "value": "N/A", "subtext": "Actual sales"},
-        "metric_8": {"label": "SAS IN", "value": "N/A", "subtext": "SAS IN value"},
-        "metric_9": {"label": "SAS Variance", "value": "N/A", "subtext": "Variance"},
         "metric_10": {"label": "Billing Scope", "value": "N/A", "subtext": "Billing scope"},
         "metric_11": {"label": "Dealer Spread", "value": "N/A", "subtext": "Dealer spread"},
-        "metric_12": {"label": "Overdue", "value": "N/A", "subtext": "Overdue percentage"},
-        "metric_13": {"label": "Exposure", "value": "N/A", "subtext": "Exposure percentage"},
-        "metric_14": {"label": "Rotation", "value": "N/A", "subtext": "Rotation metric"},
         "metric_15": {"label": "New Dealer", "value": "N/A", "subtext": "New dealers"},
         "metric_16": {"label": "Attrition", "value": "N/A", "subtext": "Attrition count"}
     }
@@ -2507,7 +2502,7 @@ def default_dashboard_metrics_controller(get_db_connection):
         ensure_key_metrics_table(conn)
         if not force_refresh and not is_filtered:
             km_res = get_dashboard_key_metrics(conn, session_id)
-            if km_res and km_res.get("data"):
+            if km_res and km_res.get("data") and "metric_8" not in km_res["data"] and "metric_12" not in km_res["data"]:
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_key_metrics",
@@ -2517,7 +2512,7 @@ def default_dashboard_metrics_controller(get_db_connection):
                 }), 200
 
             cached_res = get_cached_component_data(conn, session_id, "key_metrics", "all")
-            if cached_res and cached_res.get("data"):
+            if cached_res and cached_res.get("data") and "metric_8" not in cached_res["data"] and "metric_12" not in cached_res["data"]:
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_cached_metrics",
@@ -2529,7 +2524,7 @@ def default_dashboard_metrics_controller(get_db_connection):
         # Check cached_component_data for filtered query
         if not force_refresh and is_filtered:
             cached_res = get_cached_component_data(conn, session_id, "key_metrics", filter_context)
-            if cached_res and cached_res.get("data"):
+            if cached_res and cached_res.get("data") and "metric_8" not in cached_res["data"] and "metric_12" not in cached_res["data"]:
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_cached_metrics",
@@ -4356,13 +4351,8 @@ ORDER BY yr DESC"""
             "metric_5": {"label": "Achievement", "value": achievement_val, "subtext": ach_subtext},
             "metric_6": {"label": "Sales Target", "value": sales_target_val, "subtext": target_subtext},
             "metric_7": {"label": "Sales Actual", "value": formatted_actual, "subtext": actual_subtext},
-            "metric_8": {"label": "SAS IN", "value": sas_in_val, "subtext": "SAS IN value"},
-            "metric_9": {"label": "SAS Variance", "value": sas_variance_val, "subtext": "Variance"},
             "metric_10": {"label": "Billing Scope", "value": billing_scope, "subtext": f"Billed in {target_yr_str}" if target_yr_str else "Customers billed"},
             "metric_11": {"label": "Dealer Spread", "value": dealer_spread, "subtext": "Active dealers"},
-            "metric_12": {"label": "Overdue", "value": overdue_val, "subtext": "Outstanding balance"},
-            "metric_13": {"label": "Exposure", "value": exposure_val, "subtext": "Credit exposure"},
-            "metric_14": {"label": "Rotation", "value": rotation_val, "subtext": rot_subtext},
             "metric_15": {"label": "New Dealer", "value": new_dealer_val, "subtext": new_dealer_subtext},
             "metric_16": {"label": "Attrition", "value": attrition, "subtext": att_subtext}
         }
