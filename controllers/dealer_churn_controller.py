@@ -169,7 +169,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
     rows = cursor.fetchall()
     if not rows:
         return None
-    cols = [d[0] for d in cursor.description]
+    cols = [str(d[0]).lower() for d in cursor.description]
     df = pd.DataFrame([dict(zip(cols, r)) for r in rows])
     df["sales_val"] = pd.to_numeric(df["sales_val"], errors="coerce").fillna(0.0)
     max_dt = pd.to_datetime(df["max_dt"].iloc[0])
@@ -321,6 +321,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
         "summary": summary,
         "segments": segments,
         "dealers": priority_list,
+        "sql_query": sql.strip(),
     }
 
 
@@ -641,4 +642,4 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         "Show Growing dealers with improvement & upsell opportunities",
     ]
 
-    return "\n".join(lines), follow_ups
+    return "\n".join(lines), follow_ups, payload.get("sql_query", "")
