@@ -2999,6 +2999,25 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
         email_res["visit_number"] = visit_number
         return jsonify(email_res), 200
 
+    # Customer Churn & Last 3 Months Dealer Behaviour Fast Handler
+    try:
+        from controllers.dealer_churn_controller import is_customer_churn_question, answer_customer_churn_chat
+        if question and is_customer_churn_question(question):
+            churn_ans, churn_follow_ups = answer_customer_churn_chat(
+                get_connection_func, session_id, user_id=user_id, question=question
+            )
+            return jsonify({
+                "status": "success",
+                "statusCode": 200,
+                "answer": churn_ans,
+                "follow_up_questions": churn_follow_ups,
+                "chat_id": active_chat_id,
+                "visit_number": visit_number,
+                "intent": "customer_churn",
+            }), 200
+    except Exception as churn_err:
+        print(f"[RAG Chat] Customer Churn fast-path note: {churn_err}", flush=True)
+
     # Build/get store
     try:
         all_chunks, bm25_idx, col = _build_store(session_id, get_connection_func)
