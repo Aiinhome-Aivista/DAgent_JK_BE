@@ -449,30 +449,6 @@ def get_dealer_churn_controller(get_db_connection):
     r_code = _norm_filter(region)
 
     try:
-        if not force_refresh:
-            _use_main_db(mysql_conn)
-            cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
-            cur.execute("""
-                SELECT payload_json, last_synced_at
-                FROM `dashboard_dealer_churn_cache`
-                WHERE session_id = %s AND zone_code = %s AND region_code = %s
-                LIMIT 1
-            """, (effective_session, z_code, r_code))
-            row = cur.fetchone()
-            cur.fetchall()
-            cur.close()
-            if row:
-                raw_json = row["payload_json"] if isinstance(row, dict) else row[0]
-                last_sync = row["last_synced_at"] if isinstance(row, dict) else row[1]
-                payload = json.loads(raw_json)
-                filtered = _filter_payload(payload, segment, country, search, limit)
-                return jsonify({
-                    "status": "success",
-                    "source": "cache",
-                    "last_synced_at": str(last_sync) if last_sync else None,
-                    **filtered,
-                }), 200
-
         from helper.sap_connection import get_sap_connection_for_session
         hana_conn, tunnel, schema = get_sap_connection_for_session(mysql_conn, effective_session, user_id=user_id)
         if not hana_conn:
@@ -493,7 +469,6 @@ def get_dealer_churn_controller(get_db_connection):
         if not payload:
             return jsonify({"status": "success", "summary": {}, "segments": [], "dealers": [], "total_matched": 0}), 200
 
-        _save_cache(mysql_conn, effective_session, z_code, r_code, payload)
         filtered = _filter_payload(payload, segment, country, search, limit)
         return jsonify({
             "status": "success",
@@ -544,57 +519,35 @@ def _fmt_inr(val: float) -> str:
 
 def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None, question: str = ""):
     """
-    Returns (answer_markdown, follow_up_questions) for Customer Churn & Dealer Behaviour
-    chat / CRITICAL INSIGHTS queries using cached or live HANA data.
+    Returns (answer_markdown, follow_up_questions, sql_query) for Customer Churn & Dealer Behaviour
+    chat / CRITICAL INSIGHTS queries directly live from SAP HANA.
     """
     mysql_conn = get_db_connection()
     if not mysql_conn:
-        return "Database connection failed while analyzing customer churn.", []
+        return "Database connection failed while analyzing customer churn.", [], ""
 
-    ensure_dealer_churn_table(mysql_conn)
     effective_session = _resolve_session(mysql_conn, session_id)
     payload = None
+    hana_conn = None
+    tunnel = None
+    cursor = None
 
     try:
-        _use_main_db(mysql_conn)
-        cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
-        cur.execute("""
-            SELECT payload_json
-            FROM `dashboard_dealer_churn_cache`
-            WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL'
-            LIMIT 1
-        """, (effective_session,))
-        row = cur.fetchone()
-        cur.fetchall()
-        cur.close()
-        if row:
-            raw_json = row["payload_json"] if isinstance(row, dict) else row[0]
-            payload = json.loads(raw_json)
-    except Exception:
-        payload = None
-
-    try:
-        if not payload:
-            try:
-                bulk_sync_dealer_churn(mysql_conn, effective_session, user_id=user_id)
-                _use_main_db(mysql_conn)
-                cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
-                cur.execute("""
-                    SELECT payload_json
-                    FROM `dashboard_dealer_churn_cache`
-                    WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL'
-                    LIMIT 1
-                """, (effective_session,))
-                row = cur.fetchone()
-                cur.fetchall()
-                cur.close()
-                if row:
-                    raw_json = row["payload_json"] if isinstance(row, dict) else row[0]
-                    payload = json.loads(raw_json)
-            except Exception as e:
-                print(f"[Dealer Churn Chat] Sync fallback note: {e}", flush=True)
+        from helper.sap_connection import get_sap_connection_for_session
+        hana_conn, tunnel, schema = get_sap_connection_for_session(mysql_conn, effective_session, user_id=user_id)
+        if hana_conn:
+            cursor = hana_conn.cursor()
+            payload = _compute_dealer_churn_hana(cursor, schema or "SAP_S4")
+    except Exception as e:
+        print(f"[Dealer Churn Chat] Live HANA query note: {e}", flush=True)
     finally:
         try:
+            if cursor:
+                cursor.close()
+            if hana_conn:
+                hana_conn.close()
+            if tunnel:
+                tunnel.stop()
             mysql_conn.close()
         except Exception:
             pass
@@ -603,6 +556,7 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         return (
             "No historical dealer sales data was found for customer churn analysis in this session.",
             [],
+            "",
         )
 
     summary = payload.get("summary", {})
