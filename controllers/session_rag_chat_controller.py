@@ -3003,8 +3003,14 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
     try:
         from controllers.dealer_churn_controller import is_customer_churn_question, answer_customer_churn_chat
         if question and is_customer_churn_question(question):
+            if status_callback:
+                status_callback("analyzing")
             churn_res = answer_customer_churn_chat(
-                get_connection_func, session_id, user_id=user_id, question=question
+                get_connection_func,
+                session_id,
+                user_id=user_id,
+                question=question,
+                status_callback=status_callback,
             )
             if len(churn_res) == 4:
                 churn_ans, churn_follow_ups, churn_sql, churn_vis = churn_res

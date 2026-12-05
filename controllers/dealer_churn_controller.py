@@ -89,7 +89,7 @@ def _norm_filter(val):
     return str(val).strip()
 
 
-def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
+def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, status_callback=None):
     from helper.sap_connection import sanitize_and_execute_hana, get_rolling_sales_boundary
     from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
 
@@ -180,10 +180,20 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
             SUBSTR(da.rep_month, 1, 4) || '-' || SUBSTR(da.rep_month, 5, 2)
     """
 
+    if status_callback:
+        try:
+            status_callback("retrieving", intent="customer_churn")
+        except Exception:
+            pass
     sanitize_and_execute_hana(cursor, schema, sql, tuple(params) if params else None)
     rows = cursor.fetchall()
     if not rows:
         return None
+    if status_callback:
+        try:
+            status_callback("computing", intent="customer_churn", row_count=len(rows))
+        except Exception:
+            pass
     cols = [str(d[0]).lower() for d in cursor.description]
     df = pd.DataFrame([dict(zip(cols, r)) for r in rows])
     df["sales_val"] = pd.to_numeric(df["sales_val"], errors="coerce").fillna(0.0)
@@ -596,14 +606,14 @@ def _fmt_inr(val: float) -> str:
     return f"{sign}₹{abs_v:,.0f}"
 
 
-def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None, question: str = ""):
+def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None, question: str = "", status_callback=None):
     """
-    Returns (answer_markdown, follow_up_questions, sql_query) for Customer Churn & Dealer Behaviour
+    Returns (answer_markdown, follow_up_questions, sql_query, visualizations) for Customer Churn & Dealer Behaviour
     chat / CRITICAL INSIGHTS queries directly live from SAP HANA.
     """
     mysql_conn = get_db_connection()
     if not mysql_conn:
-        return "Database connection failed while analyzing customer churn.", [], ""
+        return "Database connection failed while analyzing customer churn.", [], "", []
 
     effective_session = _resolve_session(mysql_conn, session_id)
     payload = None
@@ -616,7 +626,7 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         hana_conn, tunnel, schema = get_sap_connection_for_session(mysql_conn, effective_session, user_id=user_id)
         if hana_conn:
             cursor = hana_conn.cursor()
-            payload = _compute_dealer_churn_hana(cursor, schema or "SAP_S4")
+            payload = _compute_dealer_churn_hana(cursor, schema or "SAP_S4", status_callback=status_callback)
     except Exception as e:
         print(f"[Dealer Churn Chat] Live HANA query note: {e}", flush=True)
     finally:
@@ -636,7 +646,14 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
             "No historical dealer sales data was found for customer churn analysis in this session.",
             [],
             "",
+            [],
         )
+
+    if status_callback:
+        try:
+            status_callback("finalizing")
+        except Exception:
+            pass
 
     summary = payload.get("summary", {})
     windows = summary.get("windows", {})
@@ -670,18 +687,28 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         heading = "### Historical Sales & Customer Churn Analysis (Last 3 Months Trend)"
         total_for_csv = summary.get("total_dealers", len(dealers))
 
+    segment_bullets = {
+        "At-Risk (Dropping)": f"- **At-Risk (Dropping):** {summary.get('at_risk_count', 0)} dealers ({_fmt_inr(summary.get('at_risk_loss', 0))} drop — urgent follow-up needed)",
+        "Churned / Lost": f"- **Churned / Lost:** {summary.get('churned_count', 0)} dealers ({_fmt_inr(summary.get('churned_loss', 0))} baseline at risk — win-back outreach)",
+        "Gradually Declining": f"- **Gradually Declining:** {summary.get('declining_count', 0)} dealers",
+        "Reactivated (On-Off)": f"- **Reactivated (On-Off):** {summary.get('reactivated_count', 0)} dealers (+{_fmt_inr(summary.get('reactivated_gain', 0))} recovered)",
+        "Growing / Improving": f"- **Growing / Improving:** {summary.get('growing_count', 0)} dealers (+{_fmt_inr(summary.get('growing_gain', 0))} gain)",
+    }
+
     lines = [
         heading,
         f"- **Comparison Windows:** Last 3M (`{windows.get('last_3m', '-')}`) vs Prev 3M (`{windows.get('prev_3m', '-')}`) & Same 3M Last Year (`{windows.get('ly_3m', '-')}`)",
-        f"- **At-Risk (Dropping):** {summary.get('at_risk_count', 0)} dealers ({_fmt_inr(summary.get('at_risk_loss', 0))} drop — urgent follow-up needed)",
-        f"- **Churned / Lost:** {summary.get('churned_count', 0)} dealers ({_fmt_inr(summary.get('churned_loss', 0))} baseline at risk — win-back outreach)",
-        f"- **Gradually Declining:** {summary.get('declining_count', 0)} dealers",
-        f"- **Reactivated (On-Off):** {summary.get('reactivated_count', 0)} dealers (+{_fmt_inr(summary.get('reactivated_gain', 0))} recovered)",
-        f"- **Growing / Improving:** {summary.get('growing_count', 0)} dealers (+{_fmt_inr(summary.get('growing_gain', 0))} gain)",
+    ]
+    if target_segment and target_segment in segment_bullets:
+        lines.append(segment_bullets[target_segment])
+    else:
+        lines.extend(segment_bullets.values())
+
+    lines.extend([
         "",
         "| Dealer | Country | Behaviour Status | Last Yr 3M | Prev 3M | Last 3M | Chg % | Loss / Gain | Action |",
         "| :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
-    ]
+    ])
 
     for d in filtered:
         pct = d.get("pct_vs_p3", 0)
