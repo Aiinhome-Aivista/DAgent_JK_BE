@@ -142,27 +142,42 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
         ),
         MAX_DT AS (
             SELECT MAX("invoice_date") AS max_dt FROM COMBINED_SALES
+        ),
+        DAY_ATTR AS (
+            SELECT
+                "Date_",
+                TRIM(TO_VARCHAR(MAX("REP_MONTH"))) AS rep_month,
+                TRIM(TO_VARCHAR(MAX("FIN_YEAR"))) AS fin_year
+            FROM "{schema}"."ZITR_DayAttribute_01_TR"
+            GROUP BY "Date_"
         )
         SELECT
             LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') AS dealer_code,
             COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(TO_VARCHAR(cs."dealer_code"))) AS dealer_name,
             cs.country,
-            TO_VARCHAR(cs."invoice_date", 'YYYY-MM') AS ym,
+            SUBSTR(da.rep_month, 1, 4) || '-' || SUBSTR(da.rep_month, 5, 2) AS ym,
             SUM(cs.ndp_value) AS sales_val,
-            MAX(md.max_dt) AS max_dt
+            MAX(md.max_dt) AS max_dt,
+            MAX(da_max.rep_month) AS max_rep_month
         FROM COMBINED_SALES cs
         CROSS JOIN MAX_DT md
+        INNER JOIN DAY_ATTR da
+            ON cs."invoice_date" = da."Date_"
+        LEFT JOIN DAY_ATTR da_max
+            ON md.max_dt = da_max."Date_"
         INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
             ON LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
         {zone_join}
         WHERE cs."invoice_date" >= ADD_MONTHS(md.max_dt, -16)
+          AND da.rep_month IS NOT NULL
+          AND LENGTH(TRIM(da.rep_month)) = 6
           AND {cust_where}
           {zone_filter}
         GROUP BY
             LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0'),
             COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(TO_VARCHAR(cs."dealer_code"))),
             cs.country,
-            TO_VARCHAR(cs."invoice_date", 'YYYY-MM')
+            SUBSTR(da.rep_month, 1, 4) || '-' || SUBSTR(da.rep_month, 5, 2)
     """
 
     sanitize_and_execute_hana(cursor, schema, sql, tuple(params) if params else None)
@@ -173,8 +188,12 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
     df = pd.DataFrame([dict(zip(cols, r)) for r in rows])
     df["sales_val"] = pd.to_numeric(df["sales_val"], errors="coerce").fillna(0.0)
     max_dt = pd.to_datetime(df["max_dt"].iloc[0])
+    max_rep_month = str(df["max_rep_month"].iloc[0] or "").strip()
 
-    end_period = max_dt.to_period("M")
+    if len(max_rep_month) == 6 and max_rep_month.isdigit():
+        end_period = pd.Period(f"{max_rep_month[:4]}-{max_rep_month[4:]}", freq="M")
+    else:
+        end_period = max_dt.to_period("M")
     months = [(end_period - i).strftime("%Y-%m") for i in range(14, -1, -1)]
     last_3m = months[-3:]
     prev_3m = months[-6:-3]
