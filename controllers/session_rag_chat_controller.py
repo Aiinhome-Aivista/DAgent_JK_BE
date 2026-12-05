@@ -3006,16 +3006,21 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
             churn_res = answer_customer_churn_chat(
                 get_connection_func, session_id, user_id=user_id, question=question
             )
-            if len(churn_res) == 3:
+            if len(churn_res) == 4:
+                churn_ans, churn_follow_ups, churn_sql, churn_vis = churn_res
+            elif len(churn_res) == 3:
                 churn_ans, churn_follow_ups, churn_sql = churn_res
+                churn_vis = []
             else:
                 churn_ans, churn_follow_ups = churn_res
                 churn_sql = ""
+                churn_vis = []
             return jsonify({
                 "status": "success",
                 "statusCode": 200,
                 "answer": churn_ans,
                 "follow_up_questions": churn_follow_ups,
+                "visualizations": churn_vis,
                 "sql_query": churn_sql,
                 "chat_id": active_chat_id,
                 "visit_number": visit_number,

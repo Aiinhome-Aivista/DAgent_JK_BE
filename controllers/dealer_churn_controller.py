@@ -336,11 +336,90 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None):
         sub = sub.sort_values("impact", ascending=asc).head(40)
         priority_list.extend(sub.to_dict(orient="records"))
 
+    last_3m_ym = [m.replace("-", "") for m in last_3m]
+    prev_3m_ym = [m.replace("-", "") for m in prev_3m]
+    ly_3m_ym = [m.replace("-", "") for m in last_yr_3m]
+
+    def _in_list(vals):
+        return ", ".join(f"'{v}'" for v in vals)
+
+    export_sql = f"""
+        WITH COMBINED_SALES AS (
+            SELECT
+                s."invoice_date",
+                s."dealer_code",
+                COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') AS country,
+                COALESCE(s."ndp_value", 0) AS ndp_value
+            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+            WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" < '{boundary_date}'
+              AND {sales_where}
+            UNION ALL
+            SELECT
+                s."invoice_date",
+                s."dealer_code",
+                COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') AS country,
+                COALESCE(s."ndp_value", 0) AS ndp_value
+            FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
+            WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" >= '{boundary_date}'
+              AND {sales_where}
+        ),
+        MAX_DT AS (SELECT MAX("invoice_date") AS max_dt FROM COMBINED_SALES),
+        DAY_ATTR AS (
+            SELECT "Date_", TRIM(TO_VARCHAR(MAX("REP_MONTH"))) AS rep_month
+            FROM "{schema}"."ZITR_DayAttribute_01_TR"
+            GROUP BY "Date_"
+        ),
+        DEALER_AGG AS (
+            SELECT
+                LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') AS dealer_code,
+                COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(TO_VARCHAR(cs."dealer_code"))) AS dealer_name,
+                cs.country,
+                SUM(CASE WHEN da.rep_month IN ({_in_list(last_3m_ym)}) THEN cs.ndp_value ELSE 0 END) AS last_3m,
+                SUM(CASE WHEN da.rep_month IN ({_in_list(prev_3m_ym)}) THEN cs.ndp_value ELSE 0 END) AS prev_3m,
+                SUM(CASE WHEN da.rep_month IN ({_in_list(ly_3m_ym)}) THEN cs.ndp_value ELSE 0 END) AS ly_3m,
+                COUNT(DISTINCT CASE WHEN da.rep_month < '{last_3m_ym[0]}' AND cs.ndp_value > 0 THEN da.rep_month END) AS prior_active_months
+            FROM COMBINED_SALES cs
+            CROSS JOIN MAX_DT md
+            INNER JOIN DAY_ATTR da ON cs."invoice_date" = da."Date_"
+            INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
+                ON LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
+            WHERE cs."invoice_date" >= ADD_MONTHS(md.max_dt, -16)
+              AND {cust_where}
+            GROUP BY
+                LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0'),
+                COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(TO_VARCHAR(cs."dealer_code"))),
+                cs.country
+        )
+        SELECT
+            dealer_code AS "Dealer Code",
+            dealer_name AS "Dealer Name",
+            country AS "Country",
+            CASE
+                WHEN last_3m <= 0 AND (prev_3m > 0 OR ly_3m > 0 OR prior_active_months >= 2) THEN 'Churned / Lost'
+                WHEN prev_3m <= 0 AND last_3m > 0 AND prior_active_months >= 1 THEN 'Reactivated (On-Off)'
+                WHEN (prev_3m > 0 AND ((last_3m - prev_3m) / prev_3m) <= -0.25)
+                  OR (ly_3m > 0 AND ((last_3m - ly_3m) / ly_3m) <= -0.25 AND last_3m < prev_3m) THEN 'At-Risk (Dropping)'
+                WHEN prev_3m > 0 AND ((last_3m - prev_3m) / prev_3m) < -0.05 AND ((last_3m - prev_3m) / prev_3m) > -0.25 THEN 'Gradually Declining'
+                WHEN (prev_3m > 0 AND last_3m > prev_3m * 1.10) OR (prev_3m = 0 AND last_3m > 0) THEN 'Growing / Improving'
+                ELSE 'Stable / Healthy'
+            END AS "Behaviour Status",
+            ROUND(ly_3m, 2) AS "Last Yr 3M (INR)",
+            ROUND(prev_3m, 2) AS "Prev 3M (INR)",
+            ROUND(last_3m, 2) AS "Last 3M (INR)",
+            CASE WHEN prev_3m > 0 THEN ROUND((last_3m - prev_3m) / prev_3m * 100, 1) ELSE (CASE WHEN last_3m > 0 THEN 100.0 ELSE 0.0 END) END AS "Change %",
+            ROUND(last_3m - GREATEST(prev_3m, ly_3m), 2) AS "Loss / Gain (INR)"
+        FROM DEALER_AGG
+        WHERE GREATEST(prev_3m, ly_3m) > 0 OR last_3m > 0
+        ORDER BY "Loss / Gain (INR)" ASC
+    """.strip()
+
     return {
         "summary": summary,
         "segments": segments,
         "dealers": priority_list,
-        "sql_query": sql.strip(),
+        "sql_query": export_sql,
     }
 
 
@@ -579,12 +658,17 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
     if target_segment:
         filtered = [d for d in dealers if d.get("status") == target_segment][:12]
         heading = f"### {target_segment} Dealers — Last 3 Months Behaviour"
+        total_for_csv = next(
+            (s.get("dealers_count", len(filtered)) for s in payload.get("segments", []) if s.get("status") == target_segment),
+            len(filtered),
+        )
     else:
-        filtered = [
-            d for d in dealers
-            if d.get("status") in ("At-Risk (Dropping)", "Churned / Lost", "Reactivated (On-Off)", "Growing / Improving")
-        ][:12]
+        # Mix Top 3 from each key dealer behaviour segment so all patterns are visible in the preview table
+        filtered = []
+        for seg_name in ("At-Risk (Dropping)", "Churned / Lost", "Reactivated (On-Off)", "Growing / Improving"):
+            filtered.extend([d for d in dealers if d.get("status") == seg_name][:3])
         heading = "### Historical Sales & Customer Churn Analysis (Last 3 Months Trend)"
+        total_for_csv = summary.get("total_dealers", len(dealers))
 
     lines = [
         heading,
@@ -608,11 +692,33 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
             f"{pct_str} | {_fmt_inr(d.get('impact', 0))} | {d.get('action', '')} |"
         )
 
+    lines.append("")
+    lines.append(f"*Showing top {len(filtered)} priority dealers above. Download the complete list of **{total_for_csv:,} dealers** as CSV below.*")
+
     follow_ups = [
         "Show At-Risk dealers who dropped in the last 3 months and need urgent follow-up",
         "Show Churned / Lost dealers who performed well last year but stopped buying",
+        "Show Gradually Declining dealers whose sales are slowly decreasing",
         "Show Reactivated (On-Off) dealers who resumed buying in the last 3 months",
         "Show Growing dealers with improvement & upsell opportunities",
     ]
 
-    return "\n".join(lines), follow_ups, payload.get("sql_query", "")
+    base_sql = payload.get("sql_query", "")
+    if target_segment and base_sql:
+        export_sql = f'SELECT * FROM ({base_sql}) t WHERE t."Behaviour Status" = \'{target_segment}\''
+        csv_filename = f"customer_churn_{target_segment.lower().replace(' ', '_').replace('/', '').replace('(', '').replace(')', '').replace('__', '_')}.csv"
+    else:
+        export_sql = base_sql
+        csv_filename = "customer_churn_dealer_behaviour.csv"
+
+    csv_vis = {
+        "type": "csv_export",
+        "title": f"{target_segment or 'Customer Churn & Dealer Behaviour'} ({total_for_csv:,} dealers)",
+        "filename": csv_filename,
+        "total_records": total_for_csv,
+        "threshold": 30,
+        "sql_query": export_sql,
+        "session_id": effective_session,
+    }
+
+    return "\n".join(lines), follow_ups, export_sql, [csv_vis]
