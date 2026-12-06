@@ -2384,7 +2384,7 @@ def default_dashboard_metrics_controller(get_db_connection):
     is_filtered = bool(year_param or cleaned_months or start_date or end_date or zone_param or region_param or territory_param)
     months_ctx = "-".join(str(m) for m in cleaned_months) if cleaned_months else "all"
     geo_ctx = f"geo_{zone_param or 'all'}_{region_param or 'all'}_{territory_param or 'all'}"
-    filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v4" if is_filtered else "all"
+    filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v6" if is_filtered else "all"
 
     conn = None
     hana_conn = None
@@ -2476,7 +2476,7 @@ def default_dashboard_metrics_controller(get_db_connection):
         if is_geo_restricted:
             is_filtered = True
             geo_ctx = f"geo_{zone_param or 'all'}_{region_param or 'all'}_{territory_param or 'all'}"
-            filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v4"
+            filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v6"
 
         from helper.dashboard_cache_service import (
             get_cached_component_data,
@@ -3175,12 +3175,12 @@ base AS (
       AND COALESCE("{_c_canc2}", '') NOT IN ('X', 'Y', '1')
       AND "{_c_date2}" >= B.MIN_CURR_DATE
 )
-SELECT cat."{cat_desc2}" AS vehicle_type,
+SELECT COALESCE(NULLIF(TRIM(cat."{cat_desc2}"), ''), NULLIF(TRIM(sk."TYRE_TYPE"), '')) AS vehicle_type,
        ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS revenue
 FROM base t
-JOIN {q_tbl(sku_tbl)} sk ON sk."{sku_mat2}" = t."SKU"
-LEFT JOIN (SELECT DISTINCT "{cat_code2}", "{cat_desc2}" FROM {q_tbl(cat_tbl)}) cat
-    ON cat."{cat_code2}" = sk."{sku_cat2}"
+JOIN {q_tbl(sku_tbl)} sk ON TRIM(sk."{sku_mat2}") = TRIM(t."SKU")
+LEFT JOIN (SELECT DISTINCT TRIM("{cat_code2}") AS "{cat_code2}", "{cat_desc2}" FROM {q_tbl(cat_tbl)}) cat
+    ON cat."{cat_code2}" = TRIM(sk."{sku_cat2}")
 WHERE {date_cond}
   AND (
       (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
@@ -3188,16 +3188,8 @@ WHERE {date_cond}
       (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
   )
   AND (cat."{cat_code2}" IS NULL OR cat."{cat_code2}" NOT IN ('TR', 'NT', 'AL'))
-  AND cat."{cat_desc2}" IS NOT NULL AND cat."{cat_desc2}" <> ''"""
+  AND COALESCE(NULLIF(TRIM(cat."{cat_desc2}"), ''), NULLIF(TRIM(sk."TYRE_TYPE"), '')) IS NOT NULL"""
 
-                        if canc_tbl2:
-                            q_tyre_hana += f"""
-  AND NOT EXISTS (
-      SELECT 1 FROM {q_tbl(canc_tbl2)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
-        AND c."invoice_number" = t."invoice_number"
-        AND c."plant" = t."plant" AND c."FKART" = t."FKART"
-  )"""
                         if cust_tbl2:
                             q_tyre_hana += f"""
   AND NOT EXISTS (
@@ -3208,10 +3200,10 @@ WHERE {date_cond}
                         if is_geo_restricted and hana_geo_exists_sales:
                             q_tyre_hana += hana_geo_exists_sales
 
-                        q_tyre_hana += """
-GROUP BY cat.\"{cat_desc2_alias}\"
+                        q_tyre_hana += f"""
+GROUP BY COALESCE(NULLIF(TRIM(cat."{cat_desc2}"), ''), NULLIF(TRIM(sk."TYRE_TYPE"), ''))
 ORDER BY revenue DESC
-LIMIT 1""".replace('\"{cat_desc2_alias}\"', f'"{cat_desc2}"')
+LIMIT 1"""
 
                         execute_query(cursor, q_tyre_hana, is_hana=True)
                         row = fetchone_dict(cursor)
@@ -3219,8 +3211,7 @@ LIMIT 1""".replace('\"{cat_desc2_alias}\"', f'"{cat_desc2}"')
                             top_tyre = row["vehicle_type"]
                             # print(f"[Default Metrics] HANA Top Tyre Category: {top_tyre}")
                 except Exception as tyre_hana_err:
-                    # print(f"[Default Metrics] HANA Top Tyre query failed: {tyre_hana_err}")
-                    pass
+                    print(f"[Default Metrics] HANA Top Tyre query failed: {tyre_hana_err}", flush=True)
 
             # ── Non-HANA / fallback paths (skip when filtered period has 0 revenue) ──
             if top_tyre == "N/A" and not (is_filtered and total_revenue <= 0):
@@ -3401,14 +3392,6 @@ WHERE {date_cond}
   )
   AND rm."{r_name3}" IS NOT NULL AND rm."{r_name3}" <> ''"""
 
-                        if canc_tbl3:
-                            q_region_hana += f"""
-  AND NOT EXISTS (
-      SELECT 1 FROM {q_tbl(canc_tbl3)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
-        AND c."invoice_number" = t."invoice_number"
-        AND c."plant" = t."plant" AND c."FKART" = t."FKART"
-  )"""
                         if cust_tbl3:
                             q_region_hana += f"""
   AND NOT EXISTS (
@@ -3717,7 +3700,10 @@ ORDER BY yr DESC"""
         att_subtext = "Inactive from last month"
         new_dealer_val = "N/A"
         target_yr_str = str(current_year_num) if current_year_num else str(datetime.now().year)
-        new_dealer_subtext = f"Onboarded in {target_yr_str}"
+        if year_param and cleaned_months and filter_subtext:
+            new_dealer_subtext = f"Onboarded in {filter_subtext}"
+        else:
+            new_dealer_subtext = f"Onboarded in {target_yr_str}"
 
         if is_hana and curr_sales_tbl and hist_sales_tbl:
             # ── Dedicated Optimized SAP HANA Path ──
@@ -3728,9 +3714,17 @@ ORDER BY yr DESC"""
             cm_geo_join = hana_geo_join_cm
             cm_geo_where = hana_geo_where_cm
 
-            # 5. Billing Scope (Distinct customers billed in operational FIN_YEAR with Replacement 10/50, SPART 10/20, LAND1)
+            # 5. Billing Scope (Distinct customers billed in selected period or operational FIN_YEAR)
             try:
                 boundary_date_bscope = get_rolling_sales_boundary(cursor, user_db)
+                if start_date and end_date:
+                    bscope_where_dt = f"s.\"invoice_date\" BETWEEN '{start_date}' AND '{end_date}'"
+                elif year_param and cleaned_months:
+                    yr_bs = int(year_param)
+                    ym_in_bs = ", ".join(f"'{yr_bs if m >= 4 else yr_bs + 1}{str(m).zfill(2)}'" for m in cleaned_months)
+                    bscope_where_dt = f'CAST(da."FIN_YEAR" AS INT) = {yr_bs} AND CAST(da."REP_MONTH" AS VARCHAR) IN ({ym_in_bs})'
+                else:
+                    bscope_where_dt = f"CAST(da.\"FIN_YEAR\" AS VARCHAR) = '{target_yr_str}'"
                 q_bscope_h = f"""
                 SELECT COUNT(DISTINCT s."dealer_code") AS cust_count
                 FROM (
@@ -3750,7 +3744,7 @@ ORDER BY yr DESC"""
                 ) s
                 INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da
                     ON s."invoice_date" = da."Date_"
-                WHERE CAST(da."FIN_YEAR" AS VARCHAR) = '{target_yr_str}'
+                WHERE {bscope_where_dt}
                   AND (
                       (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
                       OR
@@ -3794,8 +3788,13 @@ ORDER BY yr DESC"""
                         SUM(COALESCE(cm."SALE_TOT", 0)) AS tot_sale_tot,
                         
                         COUNT(DISTINCT CASE 
-                            WHEN LEFT(CAST(cm."ERDAT" AS NVARCHAR(20)), 4) = '{target_yr_str}' 
-                              OR LEFT(CAST(cm."FS_BILL_DT" AS NVARCHAR(20)), 4) = '{target_yr_str}'
+                            WHEN {
+                                (
+                                    f"LEFT(REPLACE(CAST(cm.\"ERDAT\" AS NVARCHAR(20)), '-', ''), 6) IN ({', '.join(repr(f'{int(year_param) if m >= 4 else int(year_param) + 1}{str(m).zfill(2)}') for m in cleaned_months)}) OR LEFT(REPLACE(CAST(cm.\"FS_BILL_DT\" AS NVARCHAR(20)), '-', ''), 6) IN ({', '.join(repr(f'{int(year_param) if m >= 4 else int(year_param) + 1}{str(m).zfill(2)}') for m in cleaned_months)})"
+                                ) if (year_param and cleaned_months) else (
+                                    f"LEFT(CAST(cm.\"ERDAT\" AS NVARCHAR(20)), 4) = '{target_yr_str}' OR LEFT(CAST(cm.\"FS_BILL_DT\" AS NVARCHAR(20)), 4) = '{target_yr_str}'"
+                                )
+                            }
                             THEN cm."KUNNR" END
                         ) AS new_dealers_curr,
                         
@@ -4141,7 +4140,14 @@ ORDER BY yr DESC"""
                     t_val = 0.0
                     ref_sales = 0.0
                     target_conds = []
-                    if ymonth_col and current_year > 0 and current_year_num:
+                    if ymonth_col and year_param and cleaned_months:
+                        yr_tgt = int(year_param)
+                        ym_in_tgt = ", ".join(f"'{yr_tgt if m >= 4 else yr_tgt + 1}{str(m).zfill(2)}'" for m in cleaned_months)
+                        target_conds.append(f"LEFT(CAST({q_name(ymonth_col)} AS NVARCHAR(20)), 6) IN ({ym_in_tgt})" if is_hana else f"LEFT(CAST(st.{q_name(ymonth_col)} AS CHAR(20)), 6) IN ({ym_in_tgt})")
+                        ref_sales = total_revenue
+                        target_subtext = f"{filter_subtext} Target" if filter_subtext else f"{yr_tgt} Target"
+                        ach_subtext = f"{filter_subtext} Achievement" if filter_subtext else f"{yr_tgt} Achievement"
+                    elif ymonth_col and current_year > 0 and current_year_num:
                         target_conds.append(f"LEFT(CAST({q_name(ymonth_col)} AS NVARCHAR(20)), 4) = '{current_year_num}'" if is_hana else f"LEFT(CAST(st.{q_name(ymonth_col)} AS CHAR(20)), 4) = '{current_year_num}'")
                         ref_sales = current_year
                         target_subtext = f"{current_year_num} Target"
@@ -4317,7 +4323,10 @@ ORDER BY yr DESC"""
 
         # Format Sales Actual
         actual_subtext = "Actual sales"
-        if current_year > 0 and current_year_num:
+        if cleaned_months or (start_date and end_date):
+            formatted_actual = formatted_revenue
+            actual_subtext = f"{filter_subtext} Actual" if filter_subtext else "Actual sales"
+        elif current_year > 0 and current_year_num:
             actual_revenue = current_year
             actual_cr = actual_revenue / 10000000.0 if actual_revenue >= 10000000 else actual_revenue
             formatted_actual = f"₹{actual_cr:,.2f} Cr"
@@ -4325,6 +4334,10 @@ ORDER BY yr DESC"""
         else:
             formatted_actual = formatted_revenue
             actual_subtext = "Lifetime Actual"
+
+        if is_filtered and total_revenue <= 0:
+            attrition = "N/A"
+            att_subtext = f"No data for {filter_subtext}" if filter_subtext else "No data"
 
         # Determine KPI #3 (Position / Leading Region)
         kpi3_label = "Leading Region"
@@ -4461,7 +4474,7 @@ ORDER BY yr DESC"""
             "metric_5": {"label": "Achievement", "value": achievement_val, "subtext": ach_subtext},
             "metric_6": {"label": "Sales Target", "value": sales_target_val, "subtext": target_subtext},
             "metric_7": {"label": "Sales Actual", "value": formatted_actual, "subtext": actual_subtext},
-            "metric_10": {"label": "Billing Scope", "value": billing_scope, "subtext": f"Billed in {target_yr_str}" if target_yr_str else "Customers billed"},
+            "metric_10": {"label": "Billing Scope", "value": billing_scope, "subtext": f"Billed in {filter_subtext}" if (cleaned_months and filter_subtext) else (f"Billed in {target_yr_str}" if target_yr_str else "Customers billed")},
             "metric_11": {"label": "Dealer Spread", "value": dealer_spread, "subtext": "Active dealers"},
             "metric_15": {"label": "New Dealer", "value": new_dealer_val, "subtext": new_dealer_subtext},
             "metric_16": {"label": "Attrition", "value": attrition, "subtext": att_subtext}
@@ -4587,10 +4600,15 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
         # FIN_YEAR leading region: {fin_year: region_name}
         fin_year_lead_reg = {}
 
-        # Per-FIN_YEAR Billing Scope, Target, New Dealer maps
+        # Per-FIN_YEAR and per-(cal_yr, month) / (fy, qtr) maps
         fin_year_bscope = {}
+        qtr_bscope = {}
+        monthly_bscope = {}
         fin_year_target = {}
+        monthly_target = {}
         year_new_dealer = {}
+        monthly_new_dealer = {}
+        fin_year_attrition = {}
 
         if is_hana:
             min_curr_date = "9999-12-31"
@@ -4657,13 +4675,13 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA revenue aggregation error: {e}", flush=True)
 
-            # Query 2: Monthly & FIN_YEAR Top Tyre (Pre-aggregate by SKU before joining SKUMaster for speed)
+            # Query 2: Monthly & FIN_YEAR Top Tyre (Pre-aggregate by SKU before joining SKUMaster + CategoryMaster)
             tyre_q = f"""
                 SELECT
                     agg.YR,
                     agg.MO,
                     agg.FY,
-                    COALESCE(NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'TBR') AS TYRE_TYPE,
+                    COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sku."TYRE_TYPE"), ''), '0')) AS TYRE_TYPE,
                     ROUND(SUM(agg.VAL) / 10000000, 2) AS TOTAL_REV
                 FROM (
                     SELECT
@@ -4701,8 +4719,11 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                              s."SKU"
                 ) agg
                 LEFT JOIN "{user_db}"."ZIVR_SKUMaster_01_TR" sku ON TRIM(agg.SKU) = TRIM(sku."MATNR")
+                LEFT JOIN (SELECT DISTINCT TRIM("CAT_CODE") AS "CAT_CODE", "CAT_DESC" FROM "{user_db}"."ZIVF_CategoryMaster_01_TR") cat
+                    ON cat."CAT_CODE" = TRIM(sku."CAT_CODE")
                 WHERE (sku."CAT_CODE" IS NULL OR TRIM(sku."CAT_CODE") NOT IN ('TR', 'NT', 'AL'))
-                GROUP BY agg.YR, agg.MO, agg.FY, sku."TYRE_TYPE"
+                  AND COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sku."TYRE_TYPE"), ''), '0')) IS NOT NULL
+                GROUP BY agg.YR, agg.MO, agg.FY, COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sku."TYRE_TYPE"), ''), '0'))
                 ORDER BY agg.YR DESC, agg.MO ASC, TOTAL_REV DESC
             """
             try:
@@ -4712,7 +4733,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     y = int(r[0]) if r[0] else None
                     m = int(r[1]) if r[1] else None
                     fy = int(r[2]) if r[2] else None
-                    t_type = str(r[3]).strip() if r[3] else "TBR"
+                    t_type = str(r[3]).strip() if r[3] else "N/A"
                     v = float(r[4]) if r[4] is not None else 0.0
                     if y and m and (y, m) not in monthly_top_tyre:
                         monthly_top_tyre[(y, m)] = t_type
@@ -4730,7 +4751,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     agg.YR,
                     agg.MO,
                     agg.FY,
-                    COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'JAIPUR') AS REGION_NAME,
+                    COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'N/A') AS REGION_NAME,
                     ROUND(SUM(agg.VAL) / 10000000, 2) AS TOTAL_REV
                 FROM (
                     SELECT
@@ -4781,7 +4802,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     y = int(r[0]) if r[0] else None
                     m = int(r[1]) if r[1] else None
                     fy = int(r[2]) if r[2] else None
-                    reg = str(r[3]).strip().upper() if r[3] else "JAIPUR"
+                    reg = str(r[3]).strip().upper() if r[3] else "N/A"
                     v = float(r[4]) if r[4] is not None else 0.0
                     if y and m and (y, m) not in monthly_lead_reg:
                         monthly_lead_reg[(y, m)] = reg
@@ -4793,10 +4814,15 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA region aggregation error: {e}", flush=True)
 
-            # Query 4: FIN_YEAR Billing Scope
+            # Query 4: FIN_YEAR, Quarter & Month Billing Scope + FIN_YEAR Attrition (single scan)
             try:
                 bscope_q = f"""
-                    SELECT CAST(da."FIN_YEAR" AS INT) AS FY, COUNT(DISTINCT s."dealer_code") AS CNT
+                    SELECT DISTINCT
+                        CAST(da."FIN_YEAR" AS INT) AS FY,
+                        CAST(da."REP_QTR" AS INT) AS QTR,
+                        CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT) AS YR,
+                        CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO,
+                        LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') AS DLR
                     FROM (
                         SELECT "invoice_date", "dealer_code", "distribution_channel", "LAND1"
                         FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
@@ -4819,52 +4845,81 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                         OR
                         (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
                     )
-                      AND da."FIN_YEAR" IS NOT NULL
-                    GROUP BY CAST(da."FIN_YEAR" AS INT)
+                      AND da."FIN_YEAR" IS NOT NULL AND da."REP_MONTH" IS NOT NULL
                 """
                 cursor.execute(bscope_q)
+                dealers_by_fy = {}
+                dealers_by_qtr = {}
+                dealers_by_mo = {}
                 for r in cursor.fetchall():
-                    if r[0] is not None:
-                        fin_year_bscope[int(r[0])] = int(r[1] or 0)
+                    if r[0] is not None and r[4]:
+                        fy_k = int(r[0])
+                        dlr_k = str(r[4]).strip()
+                        dealers_by_fy.setdefault(fy_k, set()).add(dlr_k)
+                        if r[1] is not None:
+                            dealers_by_qtr.setdefault((fy_k, int(r[1])), set()).add(dlr_k)
+                        if r[2] is not None and r[3] is not None:
+                            dealers_by_mo.setdefault((int(r[2]), int(r[3])), set()).add(dlr_k)
+                for fy, d_set in dealers_by_fy.items():
+                    fin_year_bscope[fy] = len(d_set)
+                    if (fy - 1) in dealers_by_fy:
+                        fin_year_attrition[fy] = len(dealers_by_fy[fy - 1] - d_set)
+                for q_k, d_set in dealers_by_qtr.items():
+                    qtr_bscope[q_k] = len(d_set)
+                for m_k, d_set in dealers_by_mo.items():
+                    monthly_bscope[m_k] = len(d_set)
             except Exception as e:
-                print(f"[Bulk Sync Key Metrics] HANA billing scope aggregation error: {e}", flush=True)
+                print(f"[Bulk Sync Key Metrics] HANA billing scope/attrition error: {e}", flush=True)
 
-            # Query 5: Sales Target per Year (from ZIVF_SD_SalesPlanTarget)
+            # Query 5: Sales Target per Year & Month (from ZIVF_SD_Sales_Plan_Target_01_TR)
             try:
+                sap_cols_map = get_sap_table_columns(mysql_conn, hana_conn, user_db, session_id)
+                tgt_tbl_name = next((t for t in sap_cols_map.keys() if "sales_plan_target" in t.lower() or "salesplantarget" in t.lower()), "ZIVF_SD_Sales_Plan_Target_01_TR")
+                tgt_cols = sap_cols_map.get(tgt_tbl_name, {})
+                t_val_col = check_col(tgt_cols, ["plan_value", "rev_plan_val", "plan_ho_val", "rev_plan", "org_plan", "value", "target", "target_value", "sales_target"]) or "REV_PLAN"
+                t_ym_col = check_col(tgt_cols, ["ymonth", "year_month", "month", "calmonth"]) or "YMONTH"
                 tgt_q = f"""
-                    SELECT LEFT(CAST("YMONTH" AS NVARCHAR(20)), 4) AS YR,
-                           SUM(COALESCE("PLAN_VALUE", "REV_PLAN_VAL", "PLAN_HO_VAL", 0)) AS TOT_TGT
-                    FROM "{user_db}"."ZIVF_SD_SalesPlanTarget"
-                    WHERE "YMONTH" IS NOT NULL
-                    GROUP BY LEFT(CAST("YMONTH" AS NVARCHAR(20)), 4)
+                    SELECT LEFT(CAST("{t_ym_col}" AS NVARCHAR(20)), 6) AS YM,
+                           SUM(COALESCE("{t_val_col}", 0)) AS TOT_TGT
+                    FROM "{user_db}"."{tgt_tbl_name}"
+                    WHERE "{t_ym_col}" IS NOT NULL
+                    GROUP BY LEFT(CAST("{t_ym_col}" AS NVARCHAR(20)), 6)
                 """
                 cursor.execute(tgt_q)
                 for r in cursor.fetchall():
-                    if r[0] and str(r[0]).strip().isdigit():
-                        fin_year_target[int(str(r[0]).strip())] = float(r[1] or 0.0)
-            except Exception:
-                pass
+                    ym_s = str(r[0] or "").strip()
+                    if len(ym_s) == 6 and ym_s.isdigit():
+                        c_yr, c_mo = int(ym_s[:4]), int(ym_s[4:])
+                        val_f = float(r[1] or 0.0)
+                        monthly_target[(c_yr, c_mo)] = monthly_target.get((c_yr, c_mo), 0.0) + val_f
+                        fin_year_target[c_yr] = fin_year_target.get(c_yr, 0.0) + val_f
+            except Exception as tgt_e:
+                print(f"[Bulk Sync Key Metrics] HANA target aggregation error: {tgt_e}", flush=True)
 
-            # Query 6: New Dealers per Year (from CustomerMaster)
+            # Query 6: New Dealers per Year & Month (from CustomerMaster)
             try:
                 nd_q = f"""
-                    SELECT yr, COUNT(DISTINCT "KUNNR") AS CNT
+                    SELECT ym, COUNT(DISTINCT "KUNNR") AS CNT
                     FROM (
-                        SELECT "KUNNR", LEFT(CAST("ERDAT" AS NVARCHAR(20)), 4) AS yr
+                        SELECT "KUNNR", LEFT(REPLACE(CAST("ERDAT" AS NVARCHAR(20)), '-', ''), 6) AS ym
                         FROM "{user_db}"."ZIVF_CustomerMaster_01_MD"
                         WHERE COALESCE("KLABC", '') <> 'X' AND "ERDAT" IS NOT NULL
                         UNION
-                        SELECT "KUNNR", LEFT(CAST("FS_BILL_DT" AS NVARCHAR(20)), 4) AS yr
+                        SELECT "KUNNR", LEFT(REPLACE(CAST("FS_BILL_DT" AS NVARCHAR(20)), '-', ''), 6) AS ym
                         FROM "{user_db}"."ZIVF_CustomerMaster_01_MD"
                         WHERE COALESCE("KLABC", '') <> 'X' AND "FS_BILL_DT" IS NOT NULL
                     ) t
-                    WHERE yr BETWEEN '2020' AND '2030'
-                    GROUP BY yr
+                    WHERE ym BETWEEN '202001' AND '203012'
+                    GROUP BY ym
                 """
                 cursor.execute(nd_q)
                 for r in cursor.fetchall():
-                    if r[0] and str(r[0]).strip().isdigit():
-                        year_new_dealer[int(str(r[0]).strip())] = int(r[1] or 0)
+                    ym_s = str(r[0] or "").strip()
+                    if len(ym_s) == 6 and ym_s.isdigit():
+                        c_yr, c_mo = int(ym_s[:4]), int(ym_s[4:])
+                        cnt_i = int(r[1] or 0)
+                        monthly_new_dealer[(c_yr, c_mo)] = monthly_new_dealer.get((c_yr, c_mo), 0) + cnt_i
+                        year_new_dealer[c_yr] = year_new_dealer.get(c_yr, 0) + cnt_i
             except Exception:
                 pass
 
@@ -4881,23 +4936,29 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
         )
 
         def _apply_year_metrics(kpis_obj, yr_num, rev_val_cr):
-            # Target, Actual, Achievement, Billing Scope, New Dealer for yr_num
-            yr_tgt_raw = fin_year_target.get(yr_num, 0.0)
+            # Target, Actual, Achievement, Billing Scope, New Dealer, Attrition for yr_num (FY Apr-Mar)
+            fy_pairs = [(yr_num if m >= 4 else yr_num + 1, m) for m in range(1, 13)]
+            yr_tgt_raw = sum(monthly_target.get(p, 0.0) for p in fy_pairs) or fin_year_target.get(yr_num, 0.0)
             yr_tgt_cr = yr_tgt_raw / 10000000.0 if yr_tgt_raw >= 100000 else yr_tgt_raw
+            yr_act_cr = fin_year_rev.get(yr_num, rev_val_cr)
             if yr_tgt_cr > 0:
                 kpis_obj["metric_6"] = {
                     "label": "Sales Target",
                     "value": f"₹{yr_tgt_cr:,.2f} Cr",
                     "subtext": f"{yr_num} Target",
                 }
-                if fin_year_rev.get(yr_num, rev_val_cr) > 0:
-                    ach_pct = (fin_year_rev.get(yr_num, rev_val_cr) / yr_tgt_cr) * 100.0
+                if yr_act_cr > 0:
+                    ach_pct = (yr_act_cr / yr_tgt_cr) * 100.0
                     kpis_obj["metric_5"] = {
                         "label": "Achievement",
                         "value": f"{ach_pct:.2f}%",
                         "subtext": f"{yr_num} Achievement",
                     }
-            yr_act_cr = fin_year_rev.get(yr_num, rev_val_cr)
+                else:
+                    kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"{yr_num} Achievement"}
+            else:
+                kpis_obj["metric_6"] = {"label": "Sales Target", "value": "N/A", "subtext": f"{yr_num} Target"}
+                kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"{yr_num} Achievement"}
             if yr_act_cr > 0:
                 kpis_obj["metric_7"] = {
                     "label": "Sales Actual",
@@ -4915,6 +4976,12 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     "label": "New Dealer",
                     "value": str(year_new_dealer[yr_num]),
                     "subtext": f"Onboarded in {yr_num}",
+                }
+            if yr_num in fin_year_attrition:
+                kpis_obj["metric_16"] = {
+                    "label": "Attrition",
+                    "value": str(fin_year_attrition[yr_num]),
+                    "subtext": f"Inactive in {yr_num}",
                 }
 
         for yr in all_yrs:
@@ -4958,7 +5025,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 "subtext": f"Compared to {yr - 1}"
             }
 
-            year_ctx = f"geo_all_all_all_filter_{yr}_all_none_none_v4"
+            year_ctx = f"geo_all_all_all_filter_{yr}_all_none_none_v6"
             cache_batch.append((year_ctx, json.dumps(year_kpis, ensure_ascii=False, default=_json_serial_default)))
             synced_count += 1
 
@@ -4980,6 +5047,35 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
 
                 month_kpis = copy.deepcopy(base_metrics)
                 _apply_year_metrics(month_kpis, yr, yr_rev)
+                m_tgt_raw = monthly_target.get((cal_yr, m), 0.0)
+                m_tgt_cr = m_tgt_raw / 10000000.0 if m_tgt_raw >= 100000 else m_tgt_raw
+                month_kpis["metric_6"] = {
+                    "label": "Sales Target",
+                    "value": f"₹{m_tgt_cr:,.2f} Cr" if m_tgt_cr > 0 else "N/A",
+                    "subtext": f"{m_lbl} {cal_yr} Target"
+                }
+                month_kpis["metric_5"] = {
+                    "label": "Achievement",
+                    "value": f"{(m_rev / m_tgt_cr) * 100.0:.2f}%" if (m_tgt_cr > 0 and m_rev > 0) else "N/A",
+                    "subtext": f"{m_lbl} {cal_yr} Achievement"
+                }
+                month_kpis["metric_7"] = {
+                    "label": "Sales Actual",
+                    "value": f"₹{m_rev:,.2f} Cr" if m_rev > 0 else "₹0.00 Cr",
+                    "subtext": f"{m_lbl} {cal_yr} Actual"
+                }
+                month_kpis["metric_10"] = {
+                    "label": "Billing Scope",
+                    "value": str(monthly_bscope.get((cal_yr, m), 0)),
+                    "subtext": f"Billed in {m_lbl} {cal_yr}"
+                }
+                month_kpis["metric_15"] = {
+                    "label": "New Dealer",
+                    "value": str(monthly_new_dealer.get((cal_yr, m), 0)),
+                    "subtext": f"Onboarded in {m_lbl} {cal_yr}"
+                }
+                if m_rev <= 0:
+                    month_kpis["metric_16"] = {"label": "Attrition", "value": "N/A", "subtext": f"No data for {m_lbl} {cal_yr}"}
                 month_kpis["metric_1"] = {
                     "label": "Total Sales Revenue",
                     "value": f"₹{m_rev:,.2f} Cr" if m_rev > 0 else "₹0.00 Cr",
@@ -5001,18 +5097,18 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     "subtext": f"Compared to {yr - 1}"
                 }
 
-                month_ctx = f"geo_all_all_all_filter_{yr}_{m}_none_none_v4"
+                month_ctx = f"geo_all_all_all_filter_{yr}_{m}_none_none_v6"
                 cache_batch.append((month_ctx, json.dumps(month_kpis, ensure_ascii=False, default=_json_serial_default)))
                 synced_count += 1
 
             # C. Financial Year Quarter Permutations: Q1 (Apr-Jun), Q2 (Jul-Sep), Q3 (Oct-Dec), Q4 (Jan-Mar)
             quarters = [
-                ("Q1 (Apr-Jun)", [4, 5, 6]),
-                ("Q2 (Jul-Sep)", [7, 8, 9]),
-                ("Q3 (Oct-Dec)", [10, 11, 12]),
-                ("Q4 (Jan-Mar)", [1, 2, 3]),
+                (1, "Q1 (Apr-Jun)", [4, 5, 6]),
+                (2, "Q2 (Jul-Sep)", [7, 8, 9]),
+                (3, "Q3 (Oct-Dec)", [10, 11, 12]),
+                (4, "Q4 (Jan-Mar)", [1, 2, 3]),
             ]
-            for q_name, q_months in quarters:
+            for q_no, q_name, q_months in quarters:
                 q_pairs = [(yr if m >= 4 else yr + 1, m) for m in q_months]
                 prev_q_pairs = [((yr - 1) if m >= 4 else yr, m) for m in q_months]
                 q_rev = round(sum(monthly_rev.get(p, 0.0) for p in q_pairs), 2)
@@ -5031,6 +5127,35 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 q_kpis = copy.deepcopy(base_metrics)
                 _apply_year_metrics(q_kpis, yr, yr_rev)
                 q_disp_yr = yr + 1 if q_months == [1, 2, 3] else yr
+                q_tgt_raw = sum(monthly_target.get(p, 0.0) for p in q_pairs)
+                q_tgt_cr = q_tgt_raw / 10000000.0 if q_tgt_raw >= 100000 else q_tgt_raw
+                q_kpis["metric_6"] = {
+                    "label": "Sales Target",
+                    "value": f"₹{q_tgt_cr:,.2f} Cr" if q_tgt_cr > 0 else "N/A",
+                    "subtext": f"{q_name} {q_disp_yr} Target"
+                }
+                q_kpis["metric_5"] = {
+                    "label": "Achievement",
+                    "value": f"{(q_rev / q_tgt_cr) * 100.0:.2f}%" if (q_tgt_cr > 0 and q_rev > 0) else "N/A",
+                    "subtext": f"{q_name} {q_disp_yr} Achievement"
+                }
+                q_kpis["metric_7"] = {
+                    "label": "Sales Actual",
+                    "value": f"₹{q_rev:,.2f} Cr" if q_rev > 0 else "₹0.00 Cr",
+                    "subtext": f"{q_name} {q_disp_yr} Actual"
+                }
+                q_kpis["metric_10"] = {
+                    "label": "Billing Scope",
+                    "value": str(qtr_bscope.get((yr, q_no), 0)),
+                    "subtext": f"Billed in {q_name} {q_disp_yr}"
+                }
+                q_kpis["metric_15"] = {
+                    "label": "New Dealer",
+                    "value": str(sum(monthly_new_dealer.get(p, 0) for p in q_pairs)),
+                    "subtext": f"Onboarded in {q_name} {q_disp_yr}"
+                }
+                if q_rev <= 0:
+                    q_kpis["metric_16"] = {"label": "Attrition", "value": "N/A", "subtext": f"No data for {q_name} {q_disp_yr}"}
                 q_kpis["metric_1"] = {
                     "label": "Total Sales Revenue",
                     "value": f"₹{q_rev:,.2f} Cr" if q_rev > 0 else "₹0.00 Cr",
@@ -5052,7 +5177,7 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     "subtext": f"Compared to {yr - 1}"
                 }
 
-                q_ctx = f"geo_all_all_all_filter_{yr}_{'-'.join(str(m) for m in sorted(q_months))}_none_none_v4"
+                q_ctx = f"geo_all_all_all_filter_{yr}_{'-'.join(str(m) for m in sorted(q_months))}_none_none_v6"
                 cache_batch.append((q_ctx, json.dumps(q_kpis, ensure_ascii=False, default=_json_serial_default)))
                 synced_count += 1
 
