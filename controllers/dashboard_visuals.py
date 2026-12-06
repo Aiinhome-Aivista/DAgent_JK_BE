@@ -3770,6 +3770,18 @@ ORDER BY yr DESC"""
             # 6 to 10 & 12: CustomerMaster-based KPIs in a single fast query
             if cust_tbl_h:
                 try:
+                    if year_param and cleaned_months:
+                        yr_nd_i = int(year_param)
+                        ym_in_nd = ", ".join(f"'{yr_nd_i if m >= 4 else yr_nd_i + 1}{str(m).zfill(2)}'" for m in cleaned_months)
+                        nd_case_cond = (
+                            f'LEFT(REPLACE(CAST(cm."ERDAT" AS NVARCHAR(20)), \'-\', \'\'), 6) IN ({ym_in_nd}) '
+                            f'OR LEFT(REPLACE(CAST(cm."FS_BILL_DT" AS NVARCHAR(20)), \'-\', \'\'), 6) IN ({ym_in_nd})'
+                        )
+                    else:
+                        nd_case_cond = (
+                            f'LEFT(CAST(cm."ERDAT" AS NVARCHAR(20)), 4) = \'{target_yr_str}\' '
+                            f'OR LEFT(CAST(cm."FS_BILL_DT" AS NVARCHAR(20)), 4) = \'{target_yr_str}\''
+                        )
                     q_cm_kpis = f"""
                     SELECT 
                         COUNT(DISTINCT CASE 
@@ -3788,13 +3800,7 @@ ORDER BY yr DESC"""
                         SUM(COALESCE(cm."SALE_TOT", 0)) AS tot_sale_tot,
                         
                         COUNT(DISTINCT CASE 
-                            WHEN {
-                                (
-                                    f"LEFT(REPLACE(CAST(cm.\"ERDAT\" AS NVARCHAR(20)), '-', ''), 6) IN ({', '.join(repr(f'{int(year_param) if m >= 4 else int(year_param) + 1}{str(m).zfill(2)}') for m in cleaned_months)}) OR LEFT(REPLACE(CAST(cm.\"FS_BILL_DT\" AS NVARCHAR(20)), '-', ''), 6) IN ({', '.join(repr(f'{int(year_param) if m >= 4 else int(year_param) + 1}{str(m).zfill(2)}') for m in cleaned_months)})"
-                                ) if (year_param and cleaned_months) else (
-                                    f"LEFT(CAST(cm.\"ERDAT\" AS NVARCHAR(20)), 4) = '{target_yr_str}' OR LEFT(CAST(cm.\"FS_BILL_DT\" AS NVARCHAR(20)), 4) = '{target_yr_str}'"
-                                )
-                            }
+                            WHEN {nd_case_cond}
                             THEN cm."KUNNR" END
                         ) AS new_dealers_curr,
                         
