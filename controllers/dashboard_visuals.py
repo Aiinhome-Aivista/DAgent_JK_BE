@@ -3053,17 +3053,6 @@ def default_dashboard_metrics_controller(get_db_connection):
                       )
                     """
 
-                    # NOT EXISTS: exclude invoices present in CancelledSalesInvoice
-                    if canc_tbl_rev:
-                        rev_q += f"""
-                      AND NOT EXISTS (
-                          SELECT 1 FROM {q_tbl(canc_tbl_rev)} c
-                          WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
-                            AND c."invoice_number" = t."invoice_number"
-                            AND c."plant"          = t."plant"
-                            AND c."FKART"          = t."FKART"
-                      )"""
-
                     # NOT EXISTS: exclude dummy/internal/test accounts (KLABC = 'X')
                     if cust_tbl_rev:
                         rev_q += f"""
@@ -4820,15 +4809,17 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
             except Exception as e:
                 print(f"[Bulk Sync Key Metrics] HANA region aggregation error: {e}", flush=True)
 
-            # Query 4: FIN_YEAR, Quarter & Month Billing Scope + FIN_YEAR Attrition (single scan)
+            # Query 4: FIN_YEAR, Quarter & Month Billing Scope (GROUPING SETS inside HANA -> ~60 rows)
             try:
+                import time as _t_bs
+                _bs_t0 = _t_bs.time()
                 bscope_q = f"""
-                    SELECT DISTINCT
+                    SELECT
                         CAST(da."FIN_YEAR" AS INT) AS FY,
                         CAST(da."REP_QTR" AS INT) AS QTR,
                         CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT) AS YR,
                         CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO,
-                        LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') AS DLR
+                        COUNT(DISTINCT s."dealer_code") AS CNT
                     FROM (
                         SELECT "invoice_date", "dealer_code", "distribution_channel", "LAND1"
                         FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
@@ -4852,38 +4843,79 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                         (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
                     )
                       AND da."FIN_YEAR" IS NOT NULL AND da."REP_MONTH" IS NOT NULL
+                    GROUP BY GROUPING SETS (
+                        (CAST(da."FIN_YEAR" AS INT)),
+                        (CAST(da."FIN_YEAR" AS INT), CAST(da."REP_QTR" AS INT)),
+                        (CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 5, 2) AS INT))
+                    )
                 """
                 cursor.execute(bscope_q)
-                dealers_by_fy = {}
-                dealers_by_qtr = {}
-                dealers_by_mo = {}
                 for r in cursor.fetchall():
-                    if r[0] is not None and r[4]:
-                        fy_k = int(r[0])
-                        dlr_k = str(r[4]).strip()
-                        dealers_by_fy.setdefault(fy_k, set()).add(dlr_k)
-                        if r[1] is not None:
-                            dealers_by_qtr.setdefault((fy_k, int(r[1])), set()).add(dlr_k)
-                        if r[2] is not None and r[3] is not None:
-                            dealers_by_mo.setdefault((int(r[2]), int(r[3])), set()).add(dlr_k)
-                for fy, d_set in dealers_by_fy.items():
-                    fin_year_bscope[fy] = len(d_set)
-                    if (fy - 1) in dealers_by_fy:
-                        fin_year_attrition[fy] = len(dealers_by_fy[fy - 1] - d_set)
-                for q_k, d_set in dealers_by_qtr.items():
-                    qtr_bscope[q_k] = len(d_set)
-                for m_k, d_set in dealers_by_mo.items():
-                    monthly_bscope[m_k] = len(d_set)
+                    fy_k, q_k, yr_k, mo_k, cnt_v = r[0], r[1], r[2], r[3], int(r[4] or 0)
+                    if fy_k is not None and q_k is None and yr_k is None:
+                        fin_year_bscope[int(fy_k)] = cnt_v
+                    elif fy_k is not None and q_k is not None and yr_k is None:
+                        qtr_bscope[(int(fy_k), int(q_k))] = cnt_v
+                    elif yr_k is not None and mo_k is not None and fy_k is None:
+                        monthly_bscope[(int(yr_k), int(mo_k))] = cnt_v
+                print(f"[Bulk Sync Key Metrics] Billing Scope GROUPING SETS done in {round(_t_bs.time() - _bs_t0, 2)}s", flush=True)
             except Exception as e:
-                print(f"[Bulk Sync Key Metrics] HANA billing scope/attrition error: {e}", flush=True)
+                print(f"[Bulk Sync Key Metrics] HANA billing scope error: {e}", flush=True)
+
+            # Query 4b: FIN_YEAR Attrition (computed in HANA -> ~3 rows)
+            try:
+                _att_t0 = _t_bs.time()
+                att_q = f"""
+                    WITH FY_DLR AS (
+                        SELECT DISTINCT
+                            CAST(da."FIN_YEAR" AS INT) AS FY,
+                            LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') AS DLR
+                        FROM (
+                            SELECT "invoice_date", "dealer_code", "distribution_channel", "LAND1"
+                            FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
+                            WHERE "invoice_date" >= ADD_YEARS(CURRENT_DATE, -4)
+                              AND "invoice_date" < '{min_curr_date}'
+                              AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                              AND "SPART" IN ('10', '20')
+                              AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
+                            UNION ALL
+                            SELECT "invoice_date", "dealer_code", "distribution_channel", "LAND1"
+                            FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                            WHERE "invoice_date" >= '{min_curr_date}'
+                              AND CAST("distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
+                              AND "SPART" IN ('10', '20')
+                              AND COALESCE("indicator_cancel", '') NOT IN ('X', 'Y', '1')
+                        ) s
+                        INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                        WHERE (
+                            (CAST(s."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(s."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                            OR
+                            (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
+                        )
+                          AND da."FIN_YEAR" IS NOT NULL
+                    )
+                    SELECT p.FY + 1 AS CURR_FY, COUNT(DISTINCT p.DLR) AS ATT_CNT
+                    FROM FY_DLR p
+                    LEFT JOIN FY_DLR c ON c.FY = p.FY + 1 AND c.DLR = p.DLR
+                    WHERE c.DLR IS NULL
+                      AND EXISTS (SELECT 1 FROM FY_DLR x WHERE x.FY = p.FY + 1)
+                    GROUP BY p.FY + 1
+                """
+                cursor.execute(att_q)
+                for r in cursor.fetchall():
+                    if r[0] is not None:
+                        fin_year_attrition[int(r[0])] = int(r[1] or 0)
+                print(f"[Bulk Sync Key Metrics] Attrition done in {round(_t_bs.time() - _att_t0, 2)}s", flush=True)
+            except Exception as e:
+                print(f"[Bulk Sync Key Metrics] HANA attrition error: {e}", flush=True)
 
             # Query 5: Sales Target per Year & Month (from ZIVF_SD_Sales_Plan_Target_01_TR)
             try:
                 sap_cols_map = get_sap_table_columns(mysql_conn, hana_conn, user_db, session_id)
                 tgt_tbl_name = next((t for t in sap_cols_map.keys() if "sales_plan_target" in t.lower() or "salesplantarget" in t.lower()), "ZIVF_SD_Sales_Plan_Target_01_TR")
                 tgt_cols = sap_cols_map.get(tgt_tbl_name, {})
-                t_val_col = check_col(tgt_cols, ["plan_value", "rev_plan_val", "plan_ho_val", "rev_plan", "org_plan", "value", "target", "target_value", "sales_target"]) or "REV_PLAN"
-                t_ym_col = check_col(tgt_cols, ["ymonth", "year_month", "month", "calmonth"]) or "YMONTH"
+                t_val_col = next((tgt_cols[k] for k in ["plan_value", "rev_plan_val", "plan_ho_val", "rev_plan", "org_plan", "value", "target", "target_value", "sales_target"] if k in tgt_cols), "REV_PLAN")
+                t_ym_col = next((tgt_cols[k] for k in ["ymonth", "year_month", "month", "calmonth"] if k in tgt_cols), "YMONTH")
                 tgt_q = f"""
                     SELECT LEFT(CAST("{t_ym_col}" AS NVARCHAR(20)), 6) AS YM,
                            SUM(COALESCE("{t_val_col}", 0)) AS TOT_TGT
