@@ -199,11 +199,12 @@ def fetch_master_quarters(cursor, is_hana, schema, user_db):
         """
         cursor.execute(sql)
         rows = cursor.fetchall()
+        import calendar
         q_map = {}
         for r in rows:
             q_no = int(r[0])
             m_no = int(r[1])
-            m_nm = str(r[2] or "").strip().title()
+            m_nm = calendar.month_abbr[m_no] if 1 <= m_no <= 12 else str(r[2] or "").strip().title()
             if q_no not in q_map:
                 q_map[q_no] = []
             if not any(x["m"] == m_no for x in q_map[q_no]):
