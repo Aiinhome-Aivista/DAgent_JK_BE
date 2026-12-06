@@ -2384,7 +2384,7 @@ def default_dashboard_metrics_controller(get_db_connection):
     is_filtered = bool(year_param or cleaned_months or start_date or end_date or zone_param or region_param or territory_param)
     months_ctx = "-".join(str(m) for m in cleaned_months) if cleaned_months else "all"
     geo_ctx = f"geo_{zone_param or 'all'}_{region_param or 'all'}_{territory_param or 'all'}"
-    filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}" if is_filtered else "all"
+    filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v2" if is_filtered else "all"
 
     conn = None
     hana_conn = None
@@ -2476,7 +2476,7 @@ def default_dashboard_metrics_controller(get_db_connection):
         if is_geo_restricted:
             is_filtered = True
             geo_ctx = f"geo_{zone_param or 'all'}_{region_param or 'all'}_{territory_param or 'all'}"
-            filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}"
+            filter_context = f"{geo_ctx}_filter_{year_param or 'all'}_{months_ctx}_{start_date or 'none'}_{end_date or 'none'}_v2"
 
         from helper.dashboard_cache_service import (
             get_cached_component_data,
@@ -2548,14 +2548,14 @@ def default_dashboard_metrics_controller(get_db_connection):
                 months_in = ", ".join(str(m) for m in cleaned_months)
                 date_cond = f"YEAR(t.\"invoice_date\") = {int(year_param)} AND MONTH(t.\"invoice_date\") IN ({months_in})"
                 month_labels = [m_names[m] for m in cleaned_months if 0 < m < len(m_names)]
-                if cleaned_months == [1, 2, 3]:
-                    filter_subtext = f"Q1 (Jan-Mar) {year_param}"
-                elif cleaned_months == [4, 5, 6]:
-                    filter_subtext = f"Q2 (Apr-Jun) {year_param}"
+                if cleaned_months == [4, 5, 6]:
+                    filter_subtext = f"Q1 (Apr-Jun) {year_param}"
                 elif cleaned_months == [7, 8, 9]:
-                    filter_subtext = f"Q3 (Jul-Sep) {year_param}"
+                    filter_subtext = f"Q2 (Jul-Sep) {year_param}"
                 elif cleaned_months == [10, 11, 12]:
-                    filter_subtext = f"Q4 (Oct-Dec) {year_param}"
+                    filter_subtext = f"Q3 (Oct-Dec) {year_param}"
+                elif cleaned_months == [1, 2, 3]:
+                    filter_subtext = f"Q4 (Jan-Mar) {year_param}"
                 else:
                     filter_subtext = f"{', '.join(month_labels[:3])}{'...' if len(month_labels) > 3 else ''} {year_param}"
         elif year_param:
@@ -2590,8 +2590,15 @@ def default_dashboard_metrics_controller(get_db_connection):
             if start_date and end_date:
                 pass
             elif year_param and cleaned_months:
-                ym_in = ", ".join(f"'{int(year_param)}{str(m).zfill(2)}'" for m in cleaned_months)
-                date_cond = f't."invoice_date" IN (SELECT "Date_" FROM "{user_db}"."ZITR_DayAttribute_01_TR" WHERE CAST("REP_MONTH" AS VARCHAR) IN ({ym_in}))'
+                yr_int = int(year_param)
+                ym_in = ", ".join(
+                    f"'{yr_int if m >= 4 else yr_int + 1}{str(m).zfill(2)}'"
+                    for m in cleaned_months
+                )
+                date_cond = (
+                    f't."invoice_date" IN (SELECT "Date_" FROM "{user_db}"."ZITR_DayAttribute_01_TR" '
+                    f'WHERE CAST("FIN_YEAR" AS INT) = {yr_int} AND CAST("REP_MONTH" AS VARCHAR) IN ({ym_in}))'
+                )
             elif year_param:
                 from helper.sales_filter_helper import get_rep_year_bounds
                 rep_s, rep_e = get_rep_year_bounds(cursor, user_db, int(year_param))
@@ -3600,14 +3607,6 @@ WHERE (
   AND t."invoice_date" >= '2020-01-01'
   AND da."FIN_YEAR" IS NOT NULL"""
 
-                    if canc_tbl4:
-                        q_yoy_hana += f"""
-  AND NOT EXISTS (
-      SELECT 1 FROM {q_tbl(canc_tbl4)} c
-      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
-        AND c."invoice_number" = t."invoice_number"
-        AND c."plant" = t."plant" AND c."FKART" = t."FKART"
-  )"""
                     if cust_tbl4:
                         q_yoy_hana += f"""
   AND NOT EXISTS (
@@ -3626,12 +3625,18 @@ ORDER BY yr DESC"""
                     year_rows = fetchall_dict(cursor)
 
                     if year_rows and len(year_rows) > 0:
-                        current_year_row = year_rows[0]
+                        sel_yr_int = int(str(year_param).strip()) if (year_param and str(year_param).strip().isdigit()) else None
+                        if sel_yr_int is not None:
+                            current_year_row = next((r for r in year_rows if int(r["yr"]) == sel_yr_int), year_rows[0])
+                            prev_year_row = next((r for r in year_rows if int(r["yr"]) == sel_yr_int - 1), None)
+                        else:
+                            current_year_row = year_rows[0]
+                            prev_year_row = year_rows[1] if len(year_rows) > 1 else None
+
                         current_year = float(current_year_row.get("revenue") or 0.0)
                         current_year_num = int(current_year_row["yr"])
 
-                        if len(year_rows) > 1:
-                            prev_year_row = year_rows[1]
+                        if prev_year_row:
                             previous_year = float(prev_year_row.get("revenue") or 0.0)
                             prev_year_num = int(prev_year_row["yr"])
 
@@ -3644,8 +3649,7 @@ ORDER BY yr DESC"""
                             yoy_subtext = f"{current_year_num} sales only"
                         # print(f"[Default Metrics] HANA YoY: {current_year_num}={current_year:.2f}Cr, {prev_year_num}={previous_year:.2f}Cr, growth={yoy:+.2f}%")
                 except Exception as yoy_hana_err:
-                    # print(f"[Default Metrics] HANA YoY query failed: {yoy_hana_err}")
-                    pass
+                    print(f"[Default Metrics] HANA YoY query failed: {yoy_hana_err}", flush=True)
 
             # ── Non-HANA / fallback path (unchanged) ──
             if current_year == 0.0 and real_date_col:
@@ -3664,12 +3668,18 @@ ORDER BY yr DESC"""
                     year_rows = fetchall_dict(cursor)
 
                     if year_rows and len(year_rows) > 0:
-                        current_year_row = year_rows[0]
+                        sel_yr_int = int(str(year_param).strip()) if (year_param and str(year_param).strip().isdigit()) else None
+                        if sel_yr_int is not None:
+                            current_year_row = next((r for r in year_rows if int(r["yr"]) == sel_yr_int), year_rows[0])
+                            prev_year_row = next((r for r in year_rows if int(r["yr"]) == sel_yr_int - 1), None)
+                        else:
+                            current_year_row = year_rows[0]
+                            prev_year_row = year_rows[1] if len(year_rows) > 1 else None
+
                         current_year = float(current_year_row.get("revenue") or 0.0)
                         current_year_num = int(current_year_row["yr"])
 
-                        if len(year_rows) > 1:
-                            prev_year_row = year_rows[1]
+                        if prev_year_row:
                             previous_year = float(prev_year_row.get("revenue") or 0.0)
                             prev_year_num = int(prev_year_row["yr"])
 
@@ -3688,6 +3698,8 @@ ORDER BY yr DESC"""
                     pass
 
         # 5. Billing Scope, Dealer Spread, Financials & Network Health KPIs
+        if current_year_num is None and year_param and str(year_param).strip().isdigit():
+            current_year_num = int(str(year_param).strip())
         billing_scope = "N/A"
         dealer_spread = "N/A"
         exposure_val = "N/A"
@@ -3742,14 +3754,6 @@ ORDER BY yr DESC"""
                       (CAST(s."distribution_channel" AS NVARCHAR(10)) = '50' AND s."LAND1" IN ('NP', 'BT'))
                   )
                 """
-                if canc_tbl_h:
-                    q_bscope_h += f"""
-                  AND NOT EXISTS (
-                      SELECT 1 FROM {q_tbl(canc_tbl_h)} c
-                      WHERE CAST(c."distribution_channel" AS NVARCHAR(10)) IN ('10', '50')
-                        AND c."invoice_number" = s."invoice_number"
-                        AND c."plant" = s."plant" AND c."FKART" = s."FKART"
-                  )"""
                 if cust_tbl_h:
                     q_bscope_h += f"""
                   AND NOT EXISTS (

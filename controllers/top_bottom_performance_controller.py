@@ -180,6 +180,8 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
     if extra_filter and "KLABC" in extra_filter:
         extra_filter = f'AND {get_common_customer_filter("cm")}'
+    if dimension == "Materials":
+        extra_filter += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0 AND COALESCE(TRIM(sk."CAT_CODE"), \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
 
     sql = f"""
         SELECT 
@@ -284,7 +286,7 @@ def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: 
             JOIN {sku_tbl} sk ON sd.SKU = sk.MATNR
             JOIN {cust_tbl} cm ON (sd.dealer_code = cm.KUNNR OR TRIM(LEADING '0' FROM CAST(sd.dealer_code AS CHAR)) = TRIM(LEADING '0' FROM CAST(cm.KUNNR AS CHAR)))
         """
-        extra_filter = "AND (cm.KLABC IS NULL OR cm.KLABC <> 'X')"
+        extra_filter = "AND (cm.KLABC IS NULL OR cm.KLABC <> 'X') AND COALESCE(sd.Tyre_Quantity, 0) <> 0 AND COALESCE(TRIM(sk.CAT_CODE), '') NOT IN ('TR', 'NT', 'AL')"
         select_expr = f"{entity_expr} AS entity_name"
         group_by = entity_expr
     else:

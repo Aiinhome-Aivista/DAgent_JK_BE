@@ -181,6 +181,53 @@ def fetch_master_construction_types(cursor, is_hana, schema, user_db):
     return sbz_const(cursor, is_hana, schema, user_db)
 
 
+def fetch_master_quarters(cursor, is_hana, schema, user_db):
+    """Fetch Financial Year Quarters dynamically from ZITR_DayAttribute_01_TR (REP_QTR & REP_MONTH)."""
+    if not is_hana:
+        return []
+    try:
+        sql = f"""
+            SELECT DISTINCT
+                CAST("REP_QTR" AS INT) AS qtr_no,
+                CAST(SUBSTRING(TRIM(TO_VARCHAR("REP_MONTH")), 5, 2) AS INT) AS month_no,
+                UPPER(TRIM("REP_MN_NM")) AS month_name
+            FROM "{schema}"."ZITR_DayAttribute_01_TR"
+            WHERE "REP_QTR" IS NOT NULL
+              AND "REP_MONTH" IS NOT NULL
+              AND LENGTH(TRIM(TO_VARCHAR("REP_MONTH"))) = 6
+            ORDER BY qtr_no ASC, month_no ASC
+        """
+        cursor.execute(sql)
+        rows = cursor.fetchall()
+        q_map = {}
+        for r in rows:
+            q_no = int(r[0])
+            m_no = int(r[1])
+            m_nm = str(r[2] or "").strip().title()
+            if q_no not in q_map:
+                q_map[q_no] = []
+            if not any(x["m"] == m_no for x in q_map[q_no]):
+                q_map[q_no].append({"m": m_no, "name": m_nm})
+
+        quarters = []
+        for q_no in sorted(q_map.keys()):
+            items = q_map[q_no]
+            # Order months in FY sequence (Apr..Dec then Jan..Mar)
+            items.sort(key=lambda x: (0 if x["m"] >= 4 else 1, x["m"]))
+            months_list = sorted([x["m"] for x in items])
+            first_nm = items[0]["name"] if items else ""
+            last_nm = items[-1]["name"] if items else ""
+            quarters.append({
+                "name": f"Q{q_no}",
+                "label": f"Q{q_no} ({first_nm}-{last_nm})" if first_nm and last_nm else f"Q{q_no}",
+                "months": months_list,
+            })
+        return quarters
+    except Exception as e:
+        print(f"[Available Years Filters] fetch_master_quarters note: {e}", flush=True)
+        return []
+
+
 def get_available_years_filters_controller(get_db_connection):
     """
     Controller for GET /available-years.
@@ -211,6 +258,7 @@ def get_available_years_filters_controller(get_db_connection):
 
         from controllers.sales_by_zone_dashboard_controller import fetch_master_months
         months = fetch_master_months(cursor, is_hana, schema, user_db)
+        quarters = fetch_master_quarters(cursor, is_hana, schema, user_db)
 
         resp_data = {
             "status": "success",
@@ -218,6 +266,7 @@ def get_available_years_filters_controller(get_db_connection):
             "zones": zones,
             "regions": regions,
             "months": months,
+            "quarters": quarters,
             "customer_types": customer_types,
             "construction_types": construction_types
         }
