@@ -336,6 +336,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
         "reactivated_gain": _seg_val("Reactivated (On-Off)", "net_impact"),
         "growing_count": _seg_val("Growing / Improving", "dealers_count"),
         "growing_gain": _seg_val("Growing / Improving", "net_impact"),
+        "stable_count": _seg_val("Stable / Healthy", "dealers_count"),
         "countries": sorted(res_df["country"].unique().tolist()),
     }
 
@@ -587,13 +588,18 @@ def is_customer_churn_question(question: str) -> bool:
         "at-risk dealer",
         "at risk dealer",
         "reactivated dealer",
+        "reactivated (on-off)",
+        "on-off dealer",
+        "resumed buying",
         "churned dealer",
         "lost dealer",
         "declining dealer",
         "growing dealer",
+        "stable dealer",
+        "stable / healthy",
         "last 3 months dealer",
     )
-    return any(k in q for k in keywords)
+    return any(k in q for k in keywords) or ("reactivated" in q and "dealer" in q)
 
 
 def _fmt_inr(val: float) -> str:
@@ -693,6 +699,7 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         "Gradually Declining": f"- **Gradually Declining:** {summary.get('declining_count', 0)} dealers",
         "Reactivated (On-Off)": f"- **Reactivated (On-Off):** {summary.get('reactivated_count', 0)} dealers (+{_fmt_inr(summary.get('reactivated_gain', 0))} recovered)",
         "Growing / Improving": f"- **Growing / Improving:** {summary.get('growing_count', 0)} dealers (+{_fmt_inr(summary.get('growing_gain', 0))} gain)",
+        "Stable / Healthy": f"- **Stable / Healthy:** {summary.get('stable_count', 0)} dealers (maintaining steady orders)",
     }
 
     lines = [
