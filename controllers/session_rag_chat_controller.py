@@ -468,13 +468,16 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
      DO NOT join ZPVF_SD_CancelledSalesInvoice_01_TR across 30M rows, as multi-column string join on 30M rows exhausts HANA memory (GLOBAL_ALLOCATION_LIMIT).
    - Customer Status: ALWAYS filter (cm.KLABC IS NULL OR cm.KLABC <> 'X') on ZIVF_CustomerMaster_01_MD (exclude deleted/test/scrap customers).
 4. Business Metrics:
-   - Sales / Revenue = SUM(fact."invoice_value")
+   - Sales / Revenue (Dashboard Standard) = SUM(fact."ndp_value")
+   - Invoice Value = SUM(fact."invoice_value")
    - Volume = SUM(fact."volume")
    - Tyre Quantity = SUM(fact."Tyre_Quantity")
-   - Net Sales = SUM(fact."invoice_value") - SUM(COALESCE(fact."total_discount", 0))
-   - Average Realization = SUM(fact."invoice_value") / NULLIF(SUM(fact."Tyre_Quantity"), 0)
+   - General Sales Rule: When the user asks for general "Sales" or "Total Sales" (and NOT specifically only NDP), return ALL 4 metrics together: SUM(fact."ndp_value") AS total_sales_value, SUM(fact."Tyre_Quantity") AS total_tyre_quantity, SUM(fact."invoice_value") AS total_invoice_value, SUM(fact."volume") AS total_volume.
+   - NDP Rule: When the user specifically asks for "NDP" or "NDP value", return SUM(fact."ndp_value") AS total_ndp_value (and note NDP stands for Net Dealer Price, NOT Net Direct Profit).
+   - Net Sales = SUM(fact."ndp_value") - SUM(COALESCE(fact."total_discount", 0))
+   - Average Realization = SUM(fact."ndp_value") / NULLIF(SUM(fact."Tyre_Quantity"), 0)
    - Planned Target Value = SUM(tgt.PLAN_VALUE), Planned Qty = SUM(tgt.ORG_PLAN)
-   - Target Value Achievement % = (SUM(fact."invoice_value") / NULLIF(SUM(tgt.PLAN_VALUE), 0)) * 100
+   - Target Value Achievement % = (SUM(fact."ndp_value") / NULLIF(SUM(tgt.PLAN_VALUE), 0)) * 100
    - Target Qty Achievement % = (SUM(fact."Tyre_Quantity") / NULLIF(SUM(tgt.ORG_PLAN), 0)) * 100
 """
         chunks.append(_chunk(biz_rules, db="SAP_S4", table="BUSINESS_RULES", kind="schema"))
@@ -1431,9 +1434,11 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
 
 5. QUERY SIMPLICITY & PERFORMANCE RULES:
    - KEEP QUERIES AS SIMPLE AND DIRECT AS POSSIBLE.
-   - For general sales questions, current period, top customers/dealers, or latest performance:
-     Query DIRECTLY from "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" fact (or "SAP_S4"."ZPVF_SD_SalesHistory_01_TR" for historical data).
-   - When the user asks for total/overall metrics, aggregate directly: SELECT SUM(fact."invoice_value"), SUM(fact."Tyre_Quantity"). NEVER write "GROUP BY ()"!
+   - DYNAMIC ROLLING WINDOW RULE (NO HARDCODED DATES):
+     "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" only holds the latest rolling ~30 days (from its dynamic `MIN("invoice_date")`), while older invoices live in "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
+     * For older/closed periods strictly before `MIN("invoice_date")` of CurrentSales: query "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
+     * For any current/recent period, full year, or month/range that overlaps or may straddle the rolling boundary: ALWAYS combine BOTH tables via `UNION ALL` using the dynamic boundary subquery `(SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")` (`SalesHistory` `< boundary` `UNION ALL` `CurrentSales` `>= boundary`). Only query `CurrentSales` alone when asking for today/yesterday/latest few days.
+   - When the user asks for total/overall sales metrics (without asking solely for NDP), aggregate all 4 core sales metrics directly: SELECT SUM(fact."ndp_value") AS total_sales_value, SUM(fact."Tyre_Quantity") AS total_tyre_quantity, SUM(fact."invoice_value") AS total_invoice_value, SUM(fact."volume") AS total_volume. When asked specifically for NDP / NDP value, return SUM(fact."ndp_value") AS total_ndp_value. NEVER write "GROUP BY ()"!
    - CRITICAL CASE-INSENSITIVE TEXT FILTERING:
      ALWAYS use case-insensitive matching with UPPER and LIKE or TRIM: e.g. UPPER(TRIM(rm."region_name")) LIKE UPPER('%Jaipur%')
    - DISTRIBUTION CHANNEL MAPPING:
@@ -1459,8 +1464,9 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * Tyre Type: sk.TYRE_TYPE (TRUCK, LCV, CAR, 3W, SCV, FARM, OTR)
 
     - MEASURES & MONETARY METRICS (fact table columns):
-      * "Sales" / "Revenue" / "Invoice Value" / "Turnover": SUM(fact."invoice_value")
-      * "NDP" / "NDP Value" / "Net Dealer Price": SUM(fact."ndp_value")
+      * "Sales" / "Revenue" / "Turnover": SUM(fact."ndp_value") AS total_sales_value (for general sales questions, return ALL 4: total_sales_value, total_tyre_quantity, total_invoice_value, total_volume)
+      * "Invoice Value" / "Gross Value": SUM(fact."invoice_value") AS total_invoice_value
+      * "NDP" / "NDP Value" / "Net Dealer Price": SUM(fact."ndp_value") AS total_ndp_value (when asked specifically for NDP, return only NDP value; NDP = Net Dealer Price)
       * "Taxable Value" / "Taxable Sales": SUM(fact."taxable_value")
       * "Discount" / "Total Discount": SUM(fact."total_discount")
       * "GST" / "Tax": SUM(fact."gst")
@@ -3670,6 +3676,20 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             run_query = run_query.replace('"distribution_channel" = \'10\'', _repl_filter)
                                         elif '"distribution_channel" IN (\'10\', \'50\')' in run_query:
                                             run_query = run_query.replace('"distribution_channel" IN (\'10\', \'50\')', _repl_filter)
+                                    if '"LAND1"' not in run_query and not re.search(r'\b(country|export\s+all|all\s+countries|LAND1)\b', str(locals().get("question") or locals().get("user_message") or ""), re.I):
+                                        _dc_m = re.search(r'((?:\w+\.)?)"distribution_channel"\s+IN\s*\(\s*\'10\'\s*,\s*\'50\'\s*\)', run_query, flags=re.I)
+                                        if _dc_m:
+                                            _p = _dc_m.group(1) or ""
+                                            _land1_cond = (
+                                                f' AND (({_p}"distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF({_p}"LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) '
+                                                f'OR ({_p}"distribution_channel" IN (\'50\', 50) AND {_p}"LAND1" IN (\'NP\', \'BT\')))'
+                                            )
+                                            run_query = re.sub(
+                                                r'((?:\w+\.)?"distribution_channel"\s+IN\s*\(\s*\'10\'\s*,\s*\'50\'\s*\))',
+                                                rf'\1{_land1_cond}',
+                                                run_query,
+                                                flags=re.I
+                                            )
                                     if "ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" in run_query and "MIN(\"invoice_date\")" not in run_query:
                                         _b_sub = '(SELECT COALESCE(MIN("invoice_date"), \'9999-12-31\') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" WHERE ("distribution_channel" IN (\'10\', \'50\') OR "distribution_channel" IN (10, 50)) AND "SPART" IN (\'10\', \'20\') AND COALESCE("indicator_cancel", \'\') <> \'X\')'
                                         run_query = re.sub(
