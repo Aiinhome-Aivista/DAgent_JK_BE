@@ -3363,33 +3363,28 @@ base AS (
       AND "{_c_date3}" >= B.MIN_CURR_DATE
 )
 SELECT rm."{r_name3}" AS region_name,
-       ROUND(SUM(COALESCE(t."invoice_value", 0)) / 10000000, 2) AS revenue
-FROM base t
+       ROUND(SUM(agg.rev) / 10000000, 2) AS revenue
+FROM (
+    SELECT LTRIM(t."dealer_code", '0') AS dlr,
+           SUM(COALESCE(t."invoice_value", 0)) AS rev
+    FROM base t
+    WHERE {date_cond}
+      AND (
+          (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
+          OR
+          (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
+      )""" + (hana_geo_exists_sales if (is_geo_restricted and hana_geo_exists_sales) else "") + f"""
+    GROUP BY LTRIM(t."dealer_code", '0')
+) agg
 JOIN (
     SELECT LTRIM("KUNNR", '0') AS "KUNNR", MAX(TRIM("BZIRK")) AS "BZIRK"
     FROM {q_tbl(cust_tbl3)}
     WHERE COALESCE("KLABC", '') <> 'X'
     GROUP BY LTRIM("KUNNR", '0')
-) cm ON cm."KUNNR" = LTRIM(t."dealer_code", '0')
-JOIN {q_tbl(terr_tbl)} tm ON tm."BZIRK" = cm."BZIRK"
-JOIN {q_tbl(reg_tbl)} rm ON rm."{r_code3}" = tm."REGIO"
-WHERE {date_cond}
-  AND (
-      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '10' AND COALESCE(NULLIF(t."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
-      OR
-      (CAST(t."distribution_channel" AS NVARCHAR(10)) = '50' AND t."LAND1" IN ('NP', 'BT'))
-  )
-  AND rm."{r_name3}" IS NOT NULL AND rm."{r_name3}" <> ''"""
-
-                        if cust_tbl3:
-                            q_region_hana += f"""
-  AND NOT EXISTS (
-      SELECT 1 FROM {q_tbl(cust_tbl3)} cx
-      WHERE LTRIM(cx."KUNNR", '0') = LTRIM(t."dealer_code", '0')
-        AND cx."KLABC" = 'X'
-  )"""
-
-                        q_region_hana += f"""
+) cm ON cm."KUNNR" = agg.dlr
+JOIN {q_tbl(terr_tbl)} tm ON TRIM(tm."BZIRK") = cm."BZIRK"
+JOIN {q_tbl(reg_tbl)} rm ON TRIM(rm."{r_code3}") = TRIM(tm."REGIO")
+WHERE rm."{r_name3}" IS NOT NULL AND rm."{r_name3}" <> ''
 GROUP BY rm."{r_name3}"
 ORDER BY revenue DESC
 LIMIT 1"""
@@ -3400,8 +3395,7 @@ LIMIT 1"""
                             leading_region = row["region_name"]
                             # print(f"[Default Metrics] HANA Leading Region: {leading_region}")
                 except Exception as reg_hana_err:
-                    # print(f"[Default Metrics] HANA Leading Region query failed: {reg_hana_err}")
-                    pass
+                    print(f"[Default Metrics] HANA Leading Region query failed: {reg_hana_err}", flush=True)
 
             # ── Non-HANA / fallback paths (skip when filtered period has 0 revenue) ──
             if leading_region == "N/A" and not (is_filtered and total_revenue <= 0):
