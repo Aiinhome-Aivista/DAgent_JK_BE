@@ -1515,7 +1515,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      5. TIME PERIOD FILTERING:
         - Specific Month (e.g. July 2026): in actual_sales join "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_" and filter da."REP_MONTH" = '202607'. In target_plans filter tgt.YMONTH = '202607'.
         - Custom Date Range (e.g. 2026-10-31 to 2026-11-28): in actual_sales filter fact."invoice_date" BETWEEN '2026-10-31' AND '2026-11-28'. If target or month comparison is also requested for that date range, derive the corresponding REP_MONTH(s) from ZITR_DayAttribute_01_TR where "Date_" BETWEEN '2026-10-31' AND '2026-11-28'.
-        - Full Year (e.g. 2026): in actual_sales filter fact."invoice_date" >= '2026-01-01' AND fact."invoice_date" < '2027-01-01'. In target_plans filter tgt.YMONTH LIKE '2026%'.
+        - Full Year (e.g. 2025): in actual_sales filter `"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = '2025')`. In target_plans filter `LEFT(tgt.YMONTH, 4) = '2025'` (or FY months `'202504'` to `'202603'`).
         - Current Month: in actual_sales query ZPVF_SD_CurrentSales_01_TR. In target_plans filter current month YMONTH.
 
    - REP_MONTH & DATE FILTERING HYGIENE:
@@ -3289,8 +3289,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "     * IN ACTUAL_SALES: Filter cm.BZIRK = '1101' on Customer Master.\n"
                 "     * IN TARGET_PLANS: Filter tgt.TERR_CODE = '1101'.\n"
                 "   - TIME PERIOD FILTERING:\n"
-                "     * Specific Month (e.g. July 2026): in actual_sales filter fact.\"invoice_date\" >= '2026-07-01' AND fact.\"invoice_date\" < '2026-08-01'. In target_plans filter CAST(tgt.YMONTH AS VARCHAR) = '202607'.\n"
-                "     * Full Year (e.g. 2026): in actual_sales filter fact.\"invoice_date\" >= '2026-01-01' AND fact.\"invoice_date\" < '2027-01-01'. In target_plans filter CAST(tgt.YMONTH AS VARCHAR) LIKE '2026%'.\n"
+                "     * Specific Month (e.g. July 2026): in actual_sales filter \"invoice_date\" IN (SELECT da.\"Date_\" FROM \"SAP_S4\".\"ZITR_DayAttribute_01_TR\" da WHERE da.\"REP_MONTH\" = '202607'). In target_plans filter CAST(tgt.YMONTH AS VARCHAR) = '202607'.\n"
+                "     * Full Year (e.g. 2025): in actual_sales filter \"invoice_date\" IN (SELECT da.\"Date_\" FROM \"SAP_S4\".\"ZITR_DayAttribute_01_TR\" da WHERE da.\"FIN_YEAR\" = '2025'). In target_plans filter CAST(tgt.YMONTH AS VARCHAR) LIKE '2025%'.\n"
             )
         else:
             sql_user += "\n\nCRITICAL FINAL RULE: NEVER SELECT or GROUP BY `customer_master.KUNNR` or any other dimension's Primary Key! You MUST SELECT and GROUP BY the Fact Table's Foreign Key (e.g. `sales_data.customer`) instead. Selecting dimension keys causes unmatched rows to lump together as NULLs."
@@ -3662,10 +3662,13 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 # Auto-heal: If da.YMONTH or da.Date_ is referenced but DayAttribute view is NOT joined
                                 if is_hana and ("ZPVF_SD_SalesHistory_01_TR" in run_query or "ZPVF_SD_CurrentSales_01_TR" in run_query):
                                     def _repl_cal_month(m):
-                                        ym_val = f"{m.group(1)}{m.group(2)}"
+                                        y1, m1, y2, m2 = m.group(1), m.group(2), m.group(3), m.group(4)
+                                        if m1 == "01" and m2 == "01" and int(y2) == int(y1) + 1:
+                                            return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = \'{y1}\')'
+                                        ym_val = f"{y1}{m1}"
                                         return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."REP_MONTH" = \'{ym_val}\')'
                                     run_query = re.sub(
-                                        r'(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(\d{2})-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<\s*\'\d{4}-\d{2}-01\'',
+                                        r'(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(\d{2})-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<\s*\'(\d{4})-(\d{2})-01\'',
                                         _repl_cal_month,
                                         run_query,
                                         flags=re.I
@@ -3704,6 +3707,25 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             run_query,
                                             flags=re.I
                                         )
+                                    elif "ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" not in run_query:
+                                        try:
+                                            from helper.sap_connection import get_rolling_sales_boundary
+                                            _b_dt = get_rolling_sales_boundary(cursor, "SAP_S4")
+                                            _b_ym = str(_b_dt)[:7].replace("-", "")
+                                            _b_yr = int(str(_b_dt)[:4])
+                                            _ym_hits = re.findall(r'"REP_MONTH"\s*=\s*\'(\d{6})\'', run_query, flags=re.I)
+                                            _fy_hits = re.findall(r'"FIN_YEAR"\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
+                                            _needs_union = any(y >= _b_ym for y in _ym_hits) or any(int(fy) >= _b_yr for fy in _fy_hits)
+                                            if _needs_union:
+                                                _u_cols = '"invoice_date", "dealer_code", "distribution_channel", "SPART", "LAND1", "indicator_cancel", "SKU", "plant", "FKART", "invoice_number", "ndp_value", "invoice_value", "taxable_value", "total_discount", "gst", "volume", "Tyre_Quantity"'
+                                                _u_sub = (
+                                                    f'(SELECT {_u_cols} FROM "SAP_S4"."ZPVF_SD_SalesHistory_01_TR" WHERE "invoice_date" < \'{_b_dt}\' '
+                                                    f'UNION ALL '
+                                                    f'SELECT {_u_cols} FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" WHERE "invoice_date" >= \'{_b_dt}\')'
+                                                )
+                                                run_query = run_query.replace('"SAP_S4"."ZPVF_SD_SalesHistory_01_TR"', _u_sub)
+                                        except Exception:
+                                            pass
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
