@@ -486,7 +486,7 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
    - Sales Plan & Target Rules (ZIVF_SD_Sales_Plan_Target_01_TR):
      * Target Value: Use SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)) AS target_sales_value (Target Value in ₹).
      * Target Quantity: Use SUM(COALESCE(NULLIF(tgt.REV_PLAN, 0), tgt.ORG_PLAN, 0)) AS target_sales_qty (Target Quantity in units).
-     * Company-Wide / All-India Target: In ZIVF_SD_Sales_Plan_Target_01_TR, ALL records are granular by territory (TERR_CODE is NEVER null). NEVER add 'tgt.TERR_CODE IS NULL' or 'tgt.REG_CODE IS NULL' or 'tgt.CAT_CODE IS NULL' when calculating company-wide target. Company-wide target is simply SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)) for that YMONTH.
+     * Company-Wide / All-India Target: In ZIVF_SD_Sales_Plan_Target_01_TR, ALL records are granular by territory (TERR_CODE is NEVER null). NEVER add 'tgt.TERR_CODE IS NULL' or 'tgt.REG_CODE IS NULL' or 'tgt.CAT_CODE IS NULL' when calculating company-wide target. Company-wide target is simply SUM(COALESCE(tgt."REV_PLAN_VAL", 0)) for that YMONTH.
      * Territory: tgt.TERR_CODE = tm.BZIRK
      * Territory filtering MUST use tgt.TERR_CODE directly.
      * Do NOT filter target records using tgt.REG_CODE when a territory is requested.
@@ -3792,6 +3792,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             pass
 
                                 if is_hana:
+                                    run_query = re.sub(r'COALESCE\s*\(\s*NULLIF\s*\(\s*([a-zA-Z0-9_]+\.)?"?REV_PLAN_VAL"?\s*,\s*0\s*\)\s*,\s*(?:[a-zA-Z0-9_]+\.)?"?PLAN_VALUE"?\s*,\s*0\s*\)', r'COALESCE(\1"REV_PLAN_VAL", 0)', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
                                     run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
