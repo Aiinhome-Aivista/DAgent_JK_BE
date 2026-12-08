@@ -3792,6 +3792,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 if is_hana:
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
+                                    run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
+                                    run_query = re.sub(r'(UPPER\s*\(\s*TRIM\s*\(\s*zm\.(?:"NAME"|NAME)\s*\)\s*\)\s*)=\s*\'(WEST|EAST|NORTH|CENTRAL|SOUTH)\'', r"\1LIKE '%\2%'", run_query, flags=re.I)
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
