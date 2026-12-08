@@ -3793,6 +3793,12 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
                                 if is_hana:
                                     run_query = re.sub(r'COALESCE\s*\(\s*NULLIF\s*\(\s*([a-zA-Z0-9_]+\.)?"?REV_PLAN_VAL"?\s*,\s*0\s*\)\s*,\s*(?:[a-zA-Z0-9_]+\.)?"?PLAN_VALUE"?\s*,\s*0\s*\)', r'COALESCE(\1"REV_PLAN_VAL", 0)', run_query, flags=re.I)
+                                    run_query = re.sub(
+                                        r'\bJOIN\s+"?SAP_S4"?\."?ZITR_DayAttribute_01_TR"?\s+(?:AS\s+)?da\s+ON\s+tgt\.YMONTH\s*=\s*da\."?REP_MONTH"?\s+AND\s+da\."?FIN_YEAR"?\s*=\s*\'?(\d{4})\'?',
+                                        r'WHERE CAST(tgt."YMONTH" AS VARCHAR) IN (SELECT DISTINCT CAST(da."REP_MONTH" AS VARCHAR) FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = \'\1\')',
+                                        run_query,
+                                        flags=re.I,
+                                    )
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
                                     run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
