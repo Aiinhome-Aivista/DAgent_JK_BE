@@ -74,7 +74,8 @@ def _followup_instruction(ftype=None, question=None):
     return (
         "follow_up_questions: Generate exactly 5 new, context-aware Critical Insight questions based on your answer. "
     "ALWAYS try to cover all 5 pillars in order: (1) Why did it happen? (root cause), (2) Where did it start? (origin: zone/region/category/period), "
-    "(3) What happens next? (forward impact/trend/risk), (4) Who is affected? (dealers/customers/segments), (5) What should we do? (action). "
+    "(3) What happens next? (forward impact/trend/risk), (4) Who is affected? (MUST ask about affected dealers, customers, or Replacement/Export segments — NEVER internal staff/admins like 'who should verify'), (5) What should we do? (action). "
+    "Keep all questions strictly scoped to Replacement & Export (channels 10/50) and Territory -> Region -> Zone hierarchy. "
     "Only if one pillar genuinely does not apply to the data, repeat a strong question from one of the other pillars.\n"
         f"{q_focus}"
         "Rules:\n"
