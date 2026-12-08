@@ -65,22 +65,60 @@ def _next_followup_type(session_id):
 def _advance_turn(session_id):
     _TURN_COUNTER[session_id] = _TURN_COUNTER.get(session_id, 0) + 1
 
-def _followup_instruction(ftype):
-    instructions = {
-        "What": (
-            "follow_up_questions: Generate exactly 5 questions, ALL starting with 'What '. "
-            "Focus on WHAT specific data, values, counts, or details exist in the business data."
-        ),
-        "Where": (
-            "follow_up_questions: Generate exactly 5 questions, ALL starting with 'Where '. "
-            "Focus on WHERE data comes from, where patterns exist, where in the database."
-        ),
-        "Why": (
-            "follow_up_questions: Generate exactly 5 questions, ALL starting with 'Why '. "
-            "Focus on WHY patterns exist, why certain data looks the way it does, business reasoning."
-        )
-    }
-    return instructions.get(ftype, instructions["What"])
+def _followup_instruction(ftype=None, question=None):
+    """Build query-focused Critical Insights instructions using the 5 decision angles."""
+    q_focus = (
+        f'Focus STRICTLY on the specific entities, metrics, time period, geography, and findings relevant to the user\'s query: "{question}". '
+        "Do NOT drift to unrelated tables or generic whole-database counts. "
+        if question else ""
+    )
+    return (
+        "follow_up_questions: Generate exactly 5 Critical Insight follow-up questions ('Answers, not just dashboards'). "
+        f"{q_focus}"
+        "Each of the 5 questions must map to one of these 5 decision angles, tailored dynamically to the query's answer and context:\n"
+        "  1. Why did it happen? (root-cause behind the observed metric/trend/anomaly)\n"
+        "  2. Where did it start? (origin by Zone, Region, Territory, Plant, Channel, or Product/Category)\n"
+        "  3. What happens next? (forward impact, run-rate risk, or target/revenue projection)\n"
+        "  4. Who is affected? (specific impacted dealers, customers, territories, or segments)\n"
+        "  5. What should we do? (concrete actionable next step or intervention)\n"
+        "Keep every question specific, concise, and answerable from the available business data."
+    )
+
+
+def _build_combined_suggest_context(all_chunks, max_chars=24000):
+    """Combine all available session context (counts, schemas, joins, analysis, samples) for default Critical Insights."""
+    if not all_chunks:
+        return ""
+    priority_order = ("count", "analysis_db_meta", "analysis_web", "schema", "join", "row", "web")
+    grouped = {k: [] for k in priority_order}
+    other = []
+    seen = set()
+    for c in all_chunks:
+        txt = (c.get("text") or "").strip()
+        if not txt or txt in seen:
+            continue
+        seen.add(txt)
+        kind = c.get("kind", "")
+        if kind in grouped:
+            grouped[kind].append(txt)
+        else:
+            other.append(txt)
+
+    parts = []
+    used = 0
+    for kind in (*priority_order, "_other"):
+        items = grouped.get(kind, []) if kind != "_other" else other
+        if not items:
+            continue
+        section_text = "\n".join(items)
+        if used + len(section_text) > max_chars:
+            remaining = max_chars - used
+            if remaining > 200:
+                parts.append(section_text[:remaining])
+            break
+        parts.append(section_text)
+        used += len(section_text) + 1
+    return "\n\n".join(parts)
 
 GRAPH_KW  = {"graph","chart","plot","visualize","visualise","bar","pie","line","histogram","scatter"}
 REPORT_KW = {"report","summary report","generate report","make a report","create a report","write a report"}
@@ -1699,15 +1737,22 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    }
 """
 
-DEFAULT_DEFAULT_TPL = """Business data summary ({len_chunks} total chunks):
+DEFAULT_DEFAULT_TPL = """Combined session business context ({len_chunks} total chunks):
 {sample}
 
-This is a business intelligence assistant. Generate exactly 5 "What" questions about the actual business data above.
-ALL 5 questions MUST start with "What ".
-Focus on business-relevant insights: counts, values, names, metrics.
-Reference actual table names, column names, and values from the data.
+You are an enterprise decision-intelligence assistant ("Answers, not just dashboards").
+Consider ALL available context above (sales, targets, customers/dealers, geography, product categories, schemas, and business rules) and dynamically generate exactly 5 Critical Insight questions — one for each of these 5 decision pillars:
+1. Why did it happen? (root-cause of a key performance gap, drop, spike, or variance)
+2. Where did it start? (specific Zone, Region, Territory, Channel, Plant, or Category origin)
+3. What happens next? (forward-looking risk, run-rate, or target/revenue impact)
+4. Who is affected? (impacted dealers, customers, territories, or segments)
+5. What should we do? (concrete, actionable decision or next step)
 
-Return ONLY: {"suggested_questions":["What ...?","What ...?","What ...?","What ...?","What ...?"]}
+Rules:
+- Ground every question dynamically in the actual tables, metrics, values, and time periods present in the context above.
+- Do NOT generate generic descriptive "What is the total..." questions; make each question decision-oriented and analytical.
+- Return ONLY valid JSON:
+{"suggested_questions":["Why ...?","Where ...?","What happens next ...?","Who is affected ...?","What should we do ...?"]}
 """
 
 DEFAULT_GRAPH_TPL = """Retrieved business data:
@@ -1724,7 +1769,7 @@ Return ONLY:
   "labels":[...],
   "datasets":[{{"label":"...","data":[...]}}],
   "source_note":"...",
-  "follow_up_questions":["{ftype} ...?","{ftype} ...?","{ftype} ...?"]
+  "follow_up_questions":["...?", "...?", "...?", "...?", "...?"]
 }}
 """
 
@@ -1742,7 +1787,7 @@ Return ONLY:
   "report_title":"...",
   "sections":[{{"heading":"...","content":"..."}}],
   "key_findings":["Finding 1","Finding 2","Finding 3"],
-  "follow_up_questions":["{ftype} ...?","{ftype} ...?","{ftype} ...?"]
+  "follow_up_questions":["...?", "...?", "...?", "...?", "...?"]
 }}
 """
 
@@ -2978,13 +3023,13 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
         suggested = []
         if session_id in _CACHE:
             chunks, _, _, _ = _CACHE[session_id]
-            sample = "\n".join(c["text"] for c in chunks if c["kind"] == "count")[:10000]
+            sample = _build_combined_suggest_context(chunks, max_chars=12000)
             res = _mistral(
                 "Respond ONLY in valid JSON.",
-                f"Data summary:\n{sample}\n\n"
-                "Generate exactly 3 questions. Q1 starts with 'What ', Q2 starts with 'Where ', Q3 starts with 'Why '. "
-                "Use actual table names and values from the data. "
-                'Return ONLY: {"suggested_questions":["What ...?","Where ...?","Why ...?"]}'
+                f"Combined business context:\n{sample}\n\n"
+                "Generate exactly 5 Critical Insight questions ('Answers, not just dashboards') dynamically from the context above — "
+                "covering: (1) Why did it happen?, (2) Where did it start?, (3) What happens next?, (4) Who is affected?, (5) What should we do?. "
+                'Return ONLY: {"suggested_questions":["Why ...?","Where ...?","What happens next ...?","Who is affected ...?","What should we do ...?"]}'
             )
             if res: suggested = res.get("suggested_questions", [])
         return jsonify({
@@ -3055,8 +3100,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
     # Suggest mode
     if not question:
-        count_chunks = [c["text"] for c in all_chunks if c["kind"]=="count"]
-        sample = "\n".join(count_chunks)[:15000]
+        sample = _build_combined_suggest_context(all_chunks, max_chars=24000)
         _default_tpl = get_prompt(workspace_id, 'rag_chat_default') or DEFAULT_DEFAULT_TPL
         _default_msg = (
             _default_tpl
@@ -3710,7 +3754,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     elif "ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" not in run_query:
                                         try:
                                             from helper.sap_connection import get_rolling_sales_boundary
-                                            _b_dt = get_rolling_sales_boundary(cursor, "SAP_S4")
+                                            _b_dt = get_rolling_sales_boundary(cur_sql, "SAP_S4")
                                             _b_ym = str(_b_dt)[:7].replace("-", "")
                                             _b_yr = int(str(_b_dt)[:4])
                                             _ym_hits = re.findall(r'"REP_MONTH"\s*=\s*\'(\d{6})\'', run_query, flags=re.I)
@@ -4364,7 +4408,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
     # Graph
     if _is_graph(question):
         ftype        = _next_followup_type(session_id)
-        followup_ins = _followup_instruction(ftype)
+        followup_ins = _followup_instruction(ftype, question=question)
         _graph_tpl = get_prompt(workspace_id, 'rag_chat_graph') or DEFAULT_GRAPH_TPL
         _graph_msg = (
             _graph_tpl
@@ -4403,7 +4447,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
     # Report
     if _is_report(question):
         ftype        = _next_followup_type(session_id)
-        followup_ins = _followup_instruction(ftype)
+        followup_ins = _followup_instruction(ftype, question=question)
         _report_tpl = get_prompt(workspace_id, 'rag_chat_report') or DEFAULT_REPORT_TPL
         _report_msg = (
             _report_tpl
@@ -4439,7 +4483,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
     # Answer
     ftype        = _next_followup_type(session_id)
-    followup_ins = _followup_instruction(ftype)
+    followup_ins = _followup_instruction(ftype, question=question)
 
     # Detect multi-part questions and add explicit instruction
     q_parts = [p.strip() for p in re.split(r'[?]\s+(?=[A-WY-Z])', question) if len(p.strip()) > 8]
