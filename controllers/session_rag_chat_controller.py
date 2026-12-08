@@ -72,7 +72,10 @@ def _followup_instruction(ftype=None, question=None):
         if question else ""
     )
     return (
-        "follow_up_questions: Generate 3 to 5 new, context-aware follow-up questions based on your answer.\n"
+        "follow_up_questions: Generate exactly 5 new, context-aware Critical Insight questions based on your answer. "
+    "ALWAYS try to cover all 5 pillars in order: (1) Why did it happen? (root cause), (2) Where did it start? (origin: zone/region/category/period), "
+    "(3) What happens next? (forward impact/trend/risk), (4) Who is affected? (dealers/customers/segments), (5) What should we do? (action). "
+    "Only if one pillar genuinely does not apply to the data, repeat a strong question from one of the other pillars.\n"
         f"{q_focus}"
         "Rules:\n"
         "- Every follow-up suggestion MUST be concise and natural (around 7 to 12 words — not overly short or too long).\n"
@@ -1681,7 +1684,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      LIMIT 10
 
    - Multi-year Historical Trend (ONLY when explicitly requested):
-     SELECT da.CAL_YEAR, da.YMONTH, SUM(fact."invoice_value") AS total_sales
+     SELECT da.CAL_YEAR, da."REP_MONTH", SUM(fact."invoice_value") AS total_sales
      FROM (
        SELECT "dealer_code", "distribution_channel", "invoice_date", "indicator_cancel", "invoice_value"
        FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR"
@@ -1696,20 +1699,20 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      LEFT JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm ON TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM fact."dealer_code")
      JOIN "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_"
      WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-     GROUP BY da.CAL_YEAR, da.YMONTH
-     ORDER BY da.CAL_YEAR, da.YMONTH
+     GROUP BY da.CAL_YEAR, da."REP_MONTH"
+     ORDER BY da.CAL_YEAR, da."REP_MONTH"
 
    - Top N Per Month / Category (e.g. Top 2 Dealers Month-wise):
      NEVER use 'LIMIT 2 BY month' (ClickHouse syntax invalid in SAP HANA).
      ALWAYS use standard SQL window function ROW_NUMBER() OVER (PARTITION BY ...):
      WITH ranked_dealers AS (
        SELECT 
-         da.YMONTH AS month,
+         da."REP_MONTH" AS month,
          COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code") AS dealer_name,
          fact."dealer_code" AS dealer_code,
          SUM(fact."Tyre_Quantity") AS total_quantity,
          SUM(fact."invoice_value") AS total_sales,
-         ROW_NUMBER() OVER (PARTITION BY da.YMONTH ORDER BY SUM(fact."Tyre_Quantity") DESC) AS rn
+         ROW_NUMBER() OVER (PARTITION BY da."REP_MONTH" ORDER BY SUM(fact."Tyre_Quantity") DESC) AS rn
        FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" fact
        JOIN "SAP_S4"."ZIVR_SKUMaster_01_TR" sk ON fact."SKU" = sk.MATNR
        JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm 
@@ -1717,7 +1720,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
        JOIN "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_"
        WHERE (fact."indicator_cancel" IS NULL OR fact."indicator_cancel" NOT IN ('X', 'Y', '1'))
          AND (cm.KLABC IS NULL OR cm.KLABC <> 'X')
-       GROUP BY da.YMONTH, COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code"), fact."dealer_code"
+       GROUP BY da."REP_MONTH", COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code"), fact."dealer_code"
      )
      SELECT month, dealer_name, dealer_code, total_quantity, total_sales
      FROM ranked_dealers
@@ -3785,6 +3788,9 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                                 run_query = run_query.replace('"SAP_S4"."ZPVF_SD_SalesHistory_01_TR"', _u_sub)
                                         except Exception:
                                             pass
+
+                                if is_hana:
+                                    run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
