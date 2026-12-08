@@ -66,22 +66,20 @@ def _advance_turn(session_id):
     _TURN_COUNTER[session_id] = _TURN_COUNTER.get(session_id, 0) + 1
 
 def _followup_instruction(ftype=None, question=None):
-    """Build query-focused Critical Insights instructions using the 5 decision angles."""
+    """Build simple, data-driven, SAP-executable Critical Insights instructions."""
     q_focus = (
-        f'Focus STRICTLY on the specific entities, metrics, time period, geography, and findings relevant to the user\'s query: "{question}". '
-        "Do NOT drift to unrelated tables or generic whole-database counts. "
+        f'Focus STRICTLY on the entities, metrics, and time period of the user\'s query: "{question}". '
         if question else ""
     )
     return (
-        "follow_up_questions: Generate exactly 5 Critical Insight follow-up questions ('Answers, not just dashboards'). "
+        "follow_up_questions: Generate exactly 5 short, simple, data-driven Critical Insight questions that can be directly executed as SAP SQL queries and return valid results.\n"
         f"{q_focus}"
-        "Each of the 5 questions must map to one of these 5 decision angles, tailored dynamically to the query's answer and context:\n"
-        "  1. Why did it happen? (root-cause behind the observed metric/trend/anomaly)\n"
-        "  2. Where did it start? (origin by Zone, Region, Territory, Plant, Channel, or Product/Category)\n"
-        "  3. What happens next? (forward impact, run-rate risk, or target/revenue projection)\n"
-        "  4. Who is affected? (specific impacted dealers, customers, territories, or segments)\n"
-        "  5. What should we do? (concrete actionable next step or intervention)\n"
-        "Keep every question specific, concise, and answerable from the available business data."
+        "Rules:\n"
+        "- Base questions ONLY on actual trends/numbers in the retrieved data (do NOT assume drops or spikes not in the data).\n"
+        "- If the data shows an increase, ask what drove the increase (e.g., which category, zone, or customer contributed most).\n"
+        "- If the data shows a decrease, ask what caused the decrease (e.g., which region, category, or dealer declined).\n"
+        "- For a specific period/metric, suggest simple driver/breakdown or comparison questions (e.g., top categories, top regions/zones, top customers, or comparison with the previous month).\n"
+        "- Keep every question short (under 14 words), plain, and directly queryable in SAP (no hypothetical/unverifiable questions)."
     )
 
 
@@ -1502,7 +1500,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * Tyre Type: sk.TYRE_TYPE (TRUCK, LCV, CAR, 3W, SCV, FARM, OTR)
 
     - MEASURES & MONETARY METRICS (fact table columns):
-      * "Sales" / "Revenue" / "Turnover": SUM(fact."ndp_value") AS total_sales_value (for general sales questions, return ALL 4: total_sales_value, total_tyre_quantity, total_invoice_value, total_volume)
+      * "Sales" / "Revenue" / "Turnover": SUM(fact."ndp_value") AS total_sales_value (for a specific sales value question like "What is the sales value for November 2025?", return ONLY total_sales_value; for broad/overall sales questions, return total_sales_value, total_tyre_quantity, total_invoice_value, total_volume)
       * "Invoice Value" / "Gross Value": SUM(fact."invoice_value") AS total_invoice_value
       * "NDP" / "NDP Value" / "Net Dealer Price": SUM(fact."ndp_value") AS total_ndp_value (when asked specifically for NDP, return only NDP value; NDP = Net Dealer Price)
       * "Taxable Value" / "Taxable Sales": SUM(fact."taxable_value")
@@ -1737,22 +1735,17 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    }
 """
 
-DEFAULT_DEFAULT_TPL = """Combined session business context ({len_chunks} total chunks):
+DEFAULT_DEFAULT_TPL = """Available business context ({len_chunks} total chunks):
 {sample}
 
-You are an enterprise decision-intelligence assistant ("Answers, not just dashboards").
-Consider ALL available context above (sales, targets, customers/dealers, geography, product categories, schemas, and business rules) and dynamically generate exactly 5 Critical Insight questions — one for each of these 5 decision pillars:
-1. Why did it happen? (root-cause of a key performance gap, drop, spike, or variance)
-2. Where did it start? (specific Zone, Region, Territory, Channel, Plant, or Category origin)
-3. What happens next? (forward-looking risk, run-rate, or target/revenue impact)
-4. Who is affected? (impacted dealers, customers, territories, or segments)
-5. What should we do? (concrete, actionable decision or next step)
+Generate exactly 5 short, simple, context-based Critical Insight questions based ONLY on the actual tables, dimensions, metrics, and time periods above.
 
 Rules:
-- Ground every question dynamically in the actual tables, metrics, values, and time periods present in the context above.
-- Do NOT generate generic descriptive "What is the total..." questions; make each question decision-oriented and analytical.
+- Each question must be short (under 14 words), clear, and directly executable as a valid SAP SQL query.
+- Cover practical business dimensions & metrics from the data (e.g., sales value, tyre quantity, top categories/brands, zone/region performance, top customers, month-over-month trend).
+- Avoid long, complicated, multi-part, or speculative questions that cannot be verified in SAP.
 - Return ONLY valid JSON:
-{"suggested_questions":["Why ...?","Where ...?","What happens next ...?","Who is affected ...?","What should we do ...?"]}
+{"suggested_questions":["...?", "...?", "...?", "...?", "...?"]}
 """
 
 DEFAULT_GRAPH_TPL = """Retrieved business data:
@@ -1810,9 +1803,10 @@ DEEP ANALYSIS PROTOCOL:
 4. If a field is not present in SQL Results or context, state that the information is not available.
 5. If SQL Results exist, ignore any conflicting retrieved chunks.
 6. Do NOT include "(source:...)" or "[source:...]" tags in the answer text.
-7. {followup_ins}
-8. ENTITY NAMES & CODES: When discussing entities (customers, dealers, products, territories), ALWAYS present the verified name alongside the code (e.g. "Alok Enterprises (Customer Code: 102425)"). NEVER refer to an entity solely by its numeric code if a customer_name, dealer_name, or product_name is available in the SQL results.
-9. FORMATTING HYGIENE (NO DUPLICATE TABLES): DO NOT format the data as a raw markdown table (| Col1 | Col2 |) in your conversational "answer" text. The user interface automatically renders an interactive, sortable, and downloadable table widget from your "visualizations" array beneath your response. In your "answer" text, provide executive summary bullet points, observations, growth/achievement rates, and anomalies instead of repeating raw tables.
+7. DIRECT & CONCISE ANSWERS FOR SPECIFIC METRIC QUERIES: If the user asks a direct, specific metric question (e.g., "What is the sales value for November 2025?"), return ONLY the direct aggregated value concisely (e.g., "The total sales value for November 2025 is ₹8,472,223,868.28."). Do NOT add filter explanations (channels, cancelled invoices, inactive customers), internal column names (like ndp_value), or extra unrequested details.
+8. {followup_ins}
+9. ENTITY NAMES & CODES: When discussing entities (customers, dealers, products, territories), ALWAYS present the verified name alongside the code (e.g. "Alok Enterprises (Customer Code: 102425)"). NEVER refer to an entity solely by its numeric code if a customer_name, dealer_name, or product_name is available in the SQL results.
+10. FORMATTING HYGIENE (NO DUPLICATE TABLES): DO NOT format the data as a raw markdown table (| Col1 | Col2 |) in your conversational "answer" text. The user interface automatically renders an interactive, sortable, and downloadable table widget from your "visualizations" array beneath your response. For multi-row breakdowns, provide concise bullet points instead of repeating raw tables.
 
 VISUALIZATION RULES:
 If the question involves comparison, distribution, ranking, trends, or category breakdown, generate up to 3 visualizations in the "visualizations" array.
@@ -3026,10 +3020,10 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
             sample = _build_combined_suggest_context(chunks, max_chars=12000)
             res = _mistral(
                 "Respond ONLY in valid JSON.",
-                f"Combined business context:\n{sample}\n\n"
-                "Generate exactly 5 Critical Insight questions ('Answers, not just dashboards') dynamically from the context above — "
-                "covering: (1) Why did it happen?, (2) Where did it start?, (3) What happens next?, (4) Who is affected?, (5) What should we do?. "
-                'Return ONLY: {"suggested_questions":["Why ...?","Where ...?","What happens next ...?","Who is affected ...?","What should we do ...?"]}'
+                f"Available business context:\n{sample}\n\n"
+                "Generate exactly 5 short, simple Critical Insight questions (under 14 words each) based on the actual dimensions and metrics above "
+                "that can be executed directly in SAP SQL and return valid results. "
+                'Return ONLY: {"suggested_questions":["...?","...?","...?","...?","...?"]}'
             )
             if res: suggested = res.get("suggested_questions", [])
         return jsonify({
@@ -3751,6 +3745,23 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             run_query,
                                             flags=re.I
                                         )
+                                    elif "ZPVF_SD_CurrentSales_01_TR" in run_query and "ZPVF_SD_SalesHistory_01_TR" not in run_query:
+                                        try:
+                                            from helper.sap_connection import get_rolling_sales_boundary
+                                            _b_dt = get_rolling_sales_boundary(cur_sql, "SAP_S4")
+                                            _b_ym = str(_b_dt)[:7].replace("-", "")
+                                            _b_yr = int(str(_b_dt)[:4])
+                                            _ym_hits = re.findall(r'"REP_MONTH"\s*=\s*\'(\d{6})\'', run_query, flags=re.I)
+                                            _fy_hits = re.findall(r'"FIN_YEAR"\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
+                                            _is_closed_hist = (
+                                                (_ym_hits and all(y < _b_ym for y in _ym_hits))
+                                                or (_fy_hits and not _ym_hits and all(int(fy) < _b_yr for fy in _fy_hits))
+                                            )
+                                            if _is_closed_hist:
+                                                run_query = run_query.replace('"SAP_S4"."ZPVF_SD_CurrentSales_01_TR"', '"SAP_S4"."ZPVF_SD_SalesHistory_01_TR"')
+                                                run_query = run_query.replace('ZPVF_SD_CurrentSales_01_TR', 'ZPVF_SD_SalesHistory_01_TR')
+                                        except Exception:
+                                            pass
                                     elif "ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" not in run_query:
                                         try:
                                             from helper.sap_connection import get_rolling_sales_boundary
@@ -4055,8 +4066,9 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 if sql_results:
                                     sql_results = []
                                 
-                                # Fallback 1: If CurrentSales view returned 0 rows or all-NULL, try SalesHistory view (non-UNION queries only)
-                                if "UNION" not in run_query.upper() and "ZPVF_SD_CurrentSales_01_TR" in run_query:
+                                # Fallback 1: If CurrentSales view returned 0 rows or all-NULL, try SalesHistory view (when not already unioning both fact views)
+                                _has_both_fact_views = ("ZPVF_SD_SalesHistory_01_TR" in run_query and "ZPVF_SD_CurrentSales_01_TR" in run_query)
+                                if not _has_both_fact_views and "ZPVF_SD_CurrentSales_01_TR" in run_query:
                                     print("[SQL_EXEC] Fallback 1: Retrying on SalesHistory view instead of CurrentSales...")
                                     alt_query = run_query.replace("ZPVF_SD_CurrentSales_01_TR", "ZPVF_SD_SalesHistory_01_TR")
                                     try:
@@ -4073,8 +4085,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     except Exception as h_ex:
                                         print(f"[SQL_EXEC] SalesHistory fallback error: {h_ex}")
 
-                                # Fallback 1b: If SalesHistory view returned 0 rows or all-NULL, try CurrentSales view (non-UNION queries only)
-                                if "UNION" not in run_query.upper() and not sql_results and "ZPVF_SD_SalesHistory_01_TR" in run_query:
+                                # Fallback 1b: If SalesHistory view returned 0 rows or all-NULL, try CurrentSales view (when not already unioning both fact views)
+                                if not _has_both_fact_views and not sql_results and "ZPVF_SD_SalesHistory_01_TR" in run_query:
                                     print("[SQL_EXEC] Fallback 1b: Retrying on CurrentSales view instead of SalesHistory...")
                                     alt_query = run_query.replace("ZPVF_SD_SalesHistory_01_TR", "ZPVF_SD_CurrentSales_01_TR")
                                     try:
