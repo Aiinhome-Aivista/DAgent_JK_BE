@@ -3759,7 +3759,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             _b_ym = str(_b_dt)[:7].replace("-", "")
                                             _b_yr = int(str(_b_dt)[:4])
                                             _ym_hits = re.findall(r'"REP_MONTH"\s*=\s*\'(\d{6})\'', run_query, flags=re.I)
-                                            _fy_hits = re.findall(r'"FIN_YEAR"\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
+                                            _fy_hits = re.findall(r'(?:"FIN_YEAR"|"CAL_YEAR"|FIN_YEAR|CAL_YEAR)\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
                                             _is_closed_hist = (
                                                 (_ym_hits and all(y < _b_ym for y in _ym_hits))
                                                 or (_fy_hits and not _ym_hits and all(int(fy) < _b_yr for fy in _fy_hits))
@@ -3776,7 +3776,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             _b_ym = str(_b_dt)[:7].replace("-", "")
                                             _b_yr = int(str(_b_dt)[:4])
                                             _ym_hits = re.findall(r'"REP_MONTH"\s*=\s*\'(\d{6})\'', run_query, flags=re.I)
-                                            _fy_hits = re.findall(r'"FIN_YEAR"\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
+                                            _fy_hits = re.findall(r'(?:"FIN_YEAR"|"CAL_YEAR"|FIN_YEAR|CAL_YEAR)\s*=\s*\'?(\d{4})\'?', run_query, flags=re.I)
                                             _needs_union = any(y >= _b_ym for y in _ym_hits) or any(int(fy) >= _b_yr for fy in _fy_hits)
                                             if _needs_union:
                                                 _u_cols = '"invoice_date", "dealer_code", "distribution_channel", "SPART", "LAND1", "indicator_cancel", "SKU", "plant", "FKART", "invoice_number", "ndp_value", "invoice_value", "taxable_value", "total_discount", "gst", "volume", "Tyre_Quantity"'
@@ -3791,6 +3791,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
                                 if is_hana:
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
+                                    run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
 
                                 if is_hana and re.search(r'\bda\.(?:YMONTH|REP_MONTH|\"REP_MONTH\"|CAL_YEAR|QTR|\"Date_\"|Date_)\b', run_query, re.I) and "ZITR_DayAttribute_01_TR" not in run_query:
                                     m_f = re.search(r'"?ZPVF_SD_(?:CurrentSales|SalesHistory)_01_TR"?\s+(?:AS\s+)?([a-zA-Z0-9_]+)', run_query, re.I)
