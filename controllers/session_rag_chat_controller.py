@@ -66,20 +66,18 @@ def _advance_turn(session_id):
     _TURN_COUNTER[session_id] = _TURN_COUNTER.get(session_id, 0) + 1
 
 def _followup_instruction(ftype=None, question=None):
-    """Build simple, data-driven, SAP-executable Critical Insights instructions."""
+    """Build concise (7-12 word) investigative 5W Critical Insights instructions."""
     q_focus = (
-        f'Focus STRICTLY on the entities, metrics, and time period of the user\'s query: "{question}". '
+        f'Focus strictly on the context of the user\'s query and your answer: "{question}". '
         if question else ""
     )
     return (
-        "follow_up_questions: Generate exactly 5 short, simple, data-driven Critical Insight questions that can be directly executed as SAP SQL queries and return valid results.\n"
+        "follow_up_questions: Generate 3 to 5 new, context-aware follow-up questions based on your answer.\n"
         f"{q_focus}"
         "Rules:\n"
-        "- Base questions ONLY on actual trends/numbers in the retrieved data (do NOT assume drops or spikes not in the data).\n"
-        "- If the data shows an increase, ask what drove the increase (e.g., which category, zone, or customer contributed most).\n"
-        "- If the data shows a decrease, ask what caused the decrease (e.g., which region, category, or dealer declined).\n"
-        "- For a specific period/metric, suggest simple driver/breakdown or comparison questions (e.g., top categories, top regions/zones, top customers, or comparison with the previous month).\n"
-        "- Keep every question short (under 14 words), plain, and directly queryable in SAP (no hypothetical/unverifiable questions)."
+        "- Every follow-up suggestion MUST be concise and natural (around 7 to 12 words — not overly short or too long).\n"
+        "- Frame each as an investigative '5W' question starting with Why, Where, What, or Who.\n"
+        "- Ground them in the actual trend/entities in your answer (e.g., 'Why did [metric] drop?', 'Where is the main bottleneck?', 'Who is impacted most?', 'What happens if this continues?', 'What action should we take?')."
     )
 
 
@@ -1738,14 +1736,19 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
 DEFAULT_DEFAULT_TPL = """Available business context ({len_chunks} total chunks):
 {sample}
 
-Generate exactly 5 short, simple, context-based Critical Insight questions based ONLY on the actual tables, dimensions, metrics, and time periods above.
+You are an analytical AI assistant ("Answers, not just dashboards").
+Generate exactly 5 concise (around 7 to 12 words — not too short, not too long) investigative "5W" Critical Insight questions grounded in the business context above, covering these 5 pillars:
+1. Why did it happen? (e.g., Why did [key metric/region] change?)
+2. Where did it start? (e.g., Where is the main bottleneck?)
+3. What happens next? (e.g., What happens if this continues?)
+4. Who is affected? (e.g., Who is impacted most?)
+5. What should we do? (e.g., What action should we take?)
 
 Rules:
-- Each question must be short (under 14 words), clear, and directly executable as a valid SAP SQL query.
-- Cover practical business dimensions & metrics from the data (e.g., sales value, tyre quantity, top categories/brands, zone/region performance, top customers, month-over-month trend).
-- Avoid long, complicated, multi-part, or speculative questions that cannot be verified in SAP.
+- Every question MUST be concise (around 7 to 12 words) and start with Why, Where, What, or Who.
+- Keep them clear, investigative, and grounded in the session's actual business context.
 - Return ONLY valid JSON:
-{"suggested_questions":["...?", "...?", "...?", "...?", "...?"]}
+{"suggested_questions":["Why did ...?","Where did ...?","What happens ...?","Who is ...?","What should ...?"]}
 """
 
 DEFAULT_GRAPH_TPL = """Retrieved business data:
@@ -3021,9 +3024,10 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
             res = _mistral(
                 "Respond ONLY in valid JSON.",
                 f"Available business context:\n{sample}\n\n"
-                "Generate exactly 5 short, simple Critical Insight questions (under 14 words each) based on the actual dimensions and metrics above "
-                "that can be executed directly in SAP SQL and return valid results. "
-                'Return ONLY: {"suggested_questions":["...?","...?","...?","...?","...?"]}'
+                "Generate exactly 5 concise (around 7 to 12 words — not too short, not too long) investigative '5W' Critical Insight questions ('Answers, not just dashboards') "
+                "covering Why did it happen, Where did it start, What happens next, Who is affected, and What should we do. "
+                "Every question MUST start with Why, Where, What, or Who. "
+                'Return ONLY: {"suggested_questions":["Why ...?","Where ...?","What ...?","Who ...?","What ...?"]}'
             )
             if res: suggested = res.get("suggested_questions", [])
         return jsonify({
