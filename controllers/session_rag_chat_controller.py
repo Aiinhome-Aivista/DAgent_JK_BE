@@ -3751,10 +3751,13 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 if is_hana and ("ZPVF_SD_SalesHistory_01_TR" in run_query or "ZPVF_SD_CurrentSales_01_TR" in run_query):
                                     def _repl_cal_month(m):
                                         y1, m1, y2, m2 = m.group(1), m.group(2), m.group(3), m.group(4)
-                                        if m1 == "01" and m2 == "01" and int(y2) == int(y1) + 1:
+                                        month_diff = (int(y2) * 12 + int(m2)) - (int(y1) * 12 + int(m1))
+                                        if month_diff == 1:
+                                            ym_val = f"{y1}{m1}"
+                                            return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."REP_MONTH" = \'{ym_val}\')'
+                                        if month_diff in (11, 12) and m1 in ("01", "04"):
                                             return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = \'{y1}\')'
-                                        ym_val = f"{y1}{m1}"
-                                        return f'"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."REP_MONTH" = \'{ym_val}\')'
+                                        return m.group(0)
                                     run_query = re.sub(
                                         r'(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(\d{2})-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<\s*\'(\d{4})-(\d{2})-01\'',
                                         _repl_cal_month,
@@ -3857,6 +3860,10 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             _p2 = re.sub(r'\bda\.REP_MN_NM\s+AS\s+month_name', 'CAST(tgt.YMONTH AS VARCHAR) AS month_name', _p2, flags=re.I)
                                             run_query = _p1 + "target_plans" + _p2
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
+                                    run_query = re.sub(r'\bsk\."?CONSTRUCTION"?\b', 'sk.CONSTUCTION', run_query, flags=re.I)
+                                    if not re.search(r'\bAS\s+construction\b', run_query, re.I):
+                                        run_query = re.sub(r'\b([at])\."?construction"?\b', r'\1.CONSTUCTION', run_query, flags=re.I)
+                                    run_query = re.sub(r'\bSELECT\s+"?invoice_date"?\s+(FROM\s+(?:"?SAP_S4"?\.)?"?ZITR_DayAttribute_01_TR"?)', r'SELECT "Date_" AS "invoice_date" \1', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
                                     run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
                                     run_query = re.sub(r'(UPPER\s*\(\s*TRIM\s*\(\s*zm\.(?:"NAME"|NAME)\s*\)\s*\)\s*)=\s*\'(WEST|EAST|NORTH|CENTRAL|SOUTH)\'', r"\1LIKE '%\2%'", run_query, flags=re.I)
@@ -3942,9 +3949,11 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         run_query,
                                         flags=re.I
                                     )
+                                    _tp_m = re.search(r'target_plans\s+AS\s*\((.*?)\)\s*(?:,|\bSELECT\b|\()', run_query, re.I | re.S)
+                                    _tp_txt = _tp_m.group(1) if _tp_m else ""
                                     run_query = re.sub(
                                         r'\bCOALESCE\(a\.([a-zA-Z0-9_]+),\s*\'Unknown\'\)',
-                                        r'COALESCE(t.\1, a.\1, \'Unknown\')',
+                                        lambda m: f"COALESCE(t.{m.group(1)}, a.{m.group(1)}, 'Unknown')" if re.search(rf'\b{re.escape(m.group(1))}\b', _tp_txt, re.I) else f"COALESCE(a.{m.group(1)}, 'Unknown')",
                                         run_query,
                                         flags=re.I
                                     )
