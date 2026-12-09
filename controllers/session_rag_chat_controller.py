@@ -3652,7 +3652,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     flags=re.IGNORECASE
                                 )
                                 run_query = re.sub(
-                                    r'(?<!TRIM\()([a-zA-Z0-9_]+\.\"?(?:REGIO|region_code)\"?)\s*=\s*([a-zA-Z0-9_]+\.\"?(?:REGIO|region_code)\"?)',
+                                    r'(?<!TRIM\()([a-zA-Z0-9_]+\.(?:"(?:region_code|REGIO)"|(?:region_code|REGIO)\b))\s*=\s*([a-zA-Z0-9_]+\.(?:"(?:region_code|REGIO)"|(?:region_code|REGIO)\b))',
                                     r"LTRIM(TRIM(\1), '0') = LTRIM(TRIM(\2), '0')",
                                     run_query,
                                     flags=re.IGNORECASE
@@ -3669,19 +3669,21 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
                                 # Auto-heal UNION ALL with ORDER BY ... LIMIT (HANA requires parentheses around each SELECT)
                                 if re.search(r'ORDER\s+BY\b.*?\bLIMIT\s+\d+\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE | re.DOTALL):
-                                    parts = re.split(r'\bUNION\s+ALL\b', run_query, flags=re.IGNORECASE)
-                                    if len(parts) > 1:
-                                        wrapped = []
-                                        for idx, part in enumerate(parts):
-                                            p = part.strip()
-                                            if idx == 0 and re.match(r'^WITH\b', p, flags=re.IGNORECASE):
-                                                m_cte = re.search(r'\)\s*(SELECT\b.*)$', p, flags=re.IGNORECASE | re.DOTALL)
-                                                if m_cte:
-                                                    prefix = p[:m_cte.start(1)]
-                                                    wrapped.append(f"{prefix}({m_cte.group(1).strip()})")
-                                                    continue
-                                            wrapped.append(f"({p})")
-                                        run_query = "\nUNION ALL\n".join(wrapped)
+                                    tokens = re.split(r'(\bLIMIT\s+\d+)\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE)
+                                    if len(tokens) > 2:
+                                        parts = [tokens[0] + tokens[1]] + [tokens[i] + (tokens[i + 1] if i + 1 < len(tokens) else "") for i in range(2, len(tokens), 2)]
+                                        if all(p.count('(') == p.count(')') for p in parts):
+                                            wrapped = []
+                                            for idx, part in enumerate(parts):
+                                                p = part.strip()
+                                                if idx == 0 and re.match(r'^WITH\b', p, flags=re.IGNORECASE):
+                                                    m_cte = re.search(r'\)\s*(SELECT\b.*)$', p, flags=re.IGNORECASE | re.DOTALL)
+                                                    if m_cte:
+                                                        prefix = p[:m_cte.start(1)]
+                                                        wrapped.append(f"{prefix}({m_cte.group(1).strip()})")
+                                                        continue
+                                                wrapped.append(f"({p})")
+                                            run_query = "\nUNION ALL\n".join(wrapped)
 
                                 # Auto-heal cm.KTOKD = 'Dealer' to case-insensitive match
                                 run_query = re.sub(
@@ -3760,11 +3762,19 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         flags=re.I
                                     )
                                     if '"SPART"' not in run_query and not re.search(r'\b(only\s+(?:for\s+)?(?:distribution\s+)?channel|channel\s*\d+\s*only)\b', str(locals().get("question") or locals().get("user_message") or ""), re.I):
-                                        _repl_filter = '("distribution_channel" IN (\'10\', \'50\') AND "SPART" IN (\'10\', \'20\') AND (("distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF("LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) OR ("distribution_channel" IN (\'50\', 50) AND "LAND1" IN (\'NP\', \'BT\'))))'
-                                        if '"distribution_channel" = \'10\'' in run_query:
-                                            run_query = run_query.replace('"distribution_channel" = \'10\'', _repl_filter)
-                                        elif '"distribution_channel" IN (\'10\', \'50\')' in run_query:
-                                            run_query = run_query.replace('"distribution_channel" IN (\'10\', \'50\')', _repl_filter)
+                                        def _build_repl_filter(m):
+                                            p = m.group(1) or ""
+                                            return (
+                                                f'({p}"distribution_channel" IN (\'10\', \'50\') AND {p}"SPART" IN (\'10\', \'20\') '
+                                                f'AND (({p}"distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF({p}"LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) '
+                                                f'OR ({p}"distribution_channel" IN (\'50\', 50) AND {p}"LAND1" IN (\'NP\', \'BT\'))))'
+                                            )
+                                        run_query = re.sub(
+                                            r'((?:\w+\.)?)"distribution_channel"\s*(?:=\s*\'10\'|IN\s*\(\s*\'10\'\s*,\s*\'50\'\s*\))',
+                                            _build_repl_filter,
+                                            run_query,
+                                            flags=re.I
+                                        )
                                     if '"LAND1"' not in run_query and not re.search(r'\b(country|export\s+all|all\s+countries|LAND1)\b', str(locals().get("question") or locals().get("user_message") or ""), re.I):
                                         _dc_m = re.search(r'((?:\w+\.)?)"distribution_channel"\s+IN\s*\(\s*\'10\'\s*,\s*\'50\'\s*\)', run_query, flags=re.I)
                                         if _dc_m:
@@ -3851,11 +3861,15 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
                                     run_query = re.sub(r'(UPPER\s*\(\s*TRIM\s*\(\s*zm\.(?:"NAME"|NAME)\s*\)\s*\)\s*)=\s*\'(WEST|EAST|NORTH|CENTRAL|SOUTH)\'', r"\1LIKE '%\2%'", run_query, flags=re.I)
                                     if re.search(r'"FIN_YEAR"', run_query, re.I):
-                                        run_query = re.sub(r'\s+AND\s+"invoice_date"\s*>=\s*\'\d{4}-(?:01|04)-01\'', '', run_query, flags=re.I)
-                                        run_query = re.sub(r'\s+AND\s+"invoice_date"\s*<=\s*\'\d{4}-(?:03|12)-31\'', '', run_query, flags=re.I)
                                         _fy_m = re.search(r'"FIN_YEAR"\s*=\s*\'?(\d{4})\'?', run_query, re.I)
                                         if _fy_m:
                                             _fy_v = _fy_m.group(1)
+                                            run_query = re.sub(
+                                                r'\s+AND\s+(?:\w+\.)?"invoice_date"\s*>=\s*\'(\d{4})-(?:01|04)-01\'\s+AND\s+(?:\w+\.)?"invoice_date"\s*<=\s*\'(\d{4})-(?:03|12)-31\'',
+                                                f' AND "invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = \'{_fy_v}\')',
+                                                run_query,
+                                                flags=re.I,
+                                            )
                                             run_query = re.sub(
                                                 rf'(?:CAST\s*\(\s*tgt\."?YMONTH"?\s+AS\s+VARCHAR\s*\)|tgt\."?YMONTH"?)\s+LIKE\s+\'{_fy_v}%\'',
                                                 f'CAST(tgt."YMONTH" AS VARCHAR) IN (SELECT DISTINCT CAST(da."REP_MONTH" AS VARCHAR) FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = \'{_fy_v}\')',
