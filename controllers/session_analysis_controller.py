@@ -2101,9 +2101,11 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         max_dt_date = datetime.now().date()
         max_dt_str = max_dt_date.strftime("%Y-%m-%d")
 
-    # Dynamic Operational Year (derived directly from latest transaction)
+    # Dynamic Operational FIN_YEAR (derived from ZITR_DayAttribute_01_TR)
+    from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause
     current_year = max_dt_date.year
-    year_start = f"{current_year}-01-01"
+    rep_s, _ = get_rep_year_bounds(cur, schema, current_year)
+    year_start = rep_s
 
     # Rolling 30 Days and 60 Days date bounds (exact day arithmetic from anchor date)
     dt_30d_str = (max_dt_date - timedelta(days=29)).strftime("%Y-%m-%d")
@@ -2112,9 +2114,10 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
 
     print(f"[CoreKPI-HANA] Dynamic date bounds: Operational Year = {current_year}, Anchor Date = {max_dt_str}, Rolling 30D = {dt_30d_str} to {max_dt_str}, Prior 30D = {dt_60d_str} to {dt_31d_prev_str}", flush=True)
 
-    # Common projected sales columns across CurrentSales and SalesHistory
-    sales_cols = '''s."distribution_channel", s."plant", s."invoice_number", s."invoice_date", 
-                    s."indicator_cancel", s."dealer_code", s."SKU", s."FKART", COALESCE(s."ndp_value", s."invoice_value") AS "invoice_value", s."Tyre_Quantity"'''
+    # Common projected sales columns across CurrentSales and SalesHistory (strictly ndp_value, no invoice_value fallback)
+    sales_cols = '''s."distribution_channel", s."SPART", s."LAND1", s."plant", s."invoice_number", s."invoice_date", 
+                    s."indicator_cancel", s."dealer_code", s."SKU", s."FKART", COALESCE(s."ndp_value", 0) AS "invoice_value", s."Tyre_Quantity"'''
+    global_repl_filter = get_common_sales_where_clause("s", include_land1=True)
 
     if curr_view and hist_view:
         sales_source = f'''(
@@ -2228,7 +2231,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
     # 2. indicator_cancel NOT IN ('X', 'Y', '1')
     # 3. Customer Master validation: KLABC <> 'X'
     # Note: Multi-column join on CancelledSalesInvoice is bypassed on HANA as indicator_cancel is present on fact views
-    sales_where = f'WHERE s."invoice_date" IS NOT NULL AND (s."distribution_channel" = \'10\' OR s."distribution_channel" = 10) AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))'
+    sales_where = f'WHERE s."invoice_date" IS NOT NULL AND {global_repl_filter}'
     sales_where_all_channels = f'WHERE s."invoice_date" IS NOT NULL AND s."distribution_channel" IN (\'10\', \'20\', \'30\', \'40\', 10, 20, 30, 40) AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))'
 
     # Customer Master global filter: KLABC <> 'X'
@@ -3744,7 +3747,7 @@ def _call_mistral(context: str, topics: list, databases: list) -> dict:
 
 
     system = """You are an expert business analyst and strategist.
-Your task is to analyze the provided sales data of different types of tyres, tubes, Ret read Belt, Vul Solutions, flap  and extract purely business-focused insights and context.
+Your task is to analyze the provided JK Tyre sales data and extract purely business-focused insights and context.
 CRITICAL INSTRUCTIONS:
 1. Do NOT include ANY technical details (e.g., table names, column names, row counts, distinct values, data types, schema info, missing values, database structure).
 2. STRICT ANTI-HALLUCINATION RULE: Use ONLY actual numbers and facts explicitly provided in the context. If you see a specific entity name in the sample rows, DO NOT invent transaction counts or revenue for them unless those specific numbers are explicitly written next to their name in the CRITICAL CROSS-TABLE INSIGHTS or Aggregates. If you don't have the exact number, state the trend generally or omit the number.
@@ -3835,7 +3838,7 @@ CRITICAL INSTRUCTIONS:
     - Current Ongoing Month (MTD): Always explicitly mention Till Now:
       e.g. `Current Ongoing Month (MTD): November 2026 (Till Now)` or `November 2026 (01 Nov – Till Now)`
     - In Executive Summary Title & Paragraph: Explicitly mention the Current Year dynamic range with Till Now:
-      Title example: `Tyre & Tube Sales Performance Analysis: ... (Current Year: <start_date> – Till Now)`
+      Title example: `Tyre Sales Performance Analysis: ... (Current Year: <start_date> – Till Now)`
       Opening line: "Sales performance analysis across <total_days> days (<start_date> – Till Now) demonstrates a total revenue of ₹<Value> Cr..."
     - For rolling 30-day sections (Top 5 SKUs by Top 5 Categories, Customer Churn & Inactivity Risk, Top 5 & Worst 5 Customers 30d, Top 5 & Worst 5 Territories & Regions 30d):
       Keep the explicit label `(Last 30 Days)`.

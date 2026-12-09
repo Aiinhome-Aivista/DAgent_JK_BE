@@ -419,7 +419,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
                 ELSE '4 Wheelers'
             END AS MARKET_SEGMENT,
 
-            SUM(COALESCE(NULLIF(T."REV_PLAN_VAL", 0), T."PLAN_VALUE", 0)) AS TARGET
+            SUM(COALESCE(T."PLAN_VALUE", 0)) AS TARGET
 
         FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" T
 

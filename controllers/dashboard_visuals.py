@@ -3085,6 +3085,11 @@ def default_dashboard_metrics_controller(get_db_connection):
                         max_sales_yr  = row.get("max_yr")
             except Exception as rev_err:
                 print(f"[Default Metrics] Total revenue query failed: {rev_err}", flush=True)
+                try:
+                    from utils.logger_service import log_system_error
+                    log_system_error(session_id=session_id, module_name="key_metrics:total_revenue", error_msg=str(rev_err))
+                except Exception:
+                    pass
                 # Fallback: plain SUM without filters
                 try:
                     rev_q_fb = f"SELECT SUM({join_revenue_expr}) AS total_sales_revenue FROM {sales_from}"
@@ -3396,6 +3401,11 @@ LIMIT 1"""
                             # print(f"[Default Metrics] HANA Leading Region: {leading_region}")
                 except Exception as reg_hana_err:
                     print(f"[Default Metrics] HANA Leading Region query failed: {reg_hana_err}", flush=True)
+                    try:
+                        from utils.logger_service import log_system_error
+                        log_system_error(session_id=session_id, module_name="key_metrics:leading_region", error_msg=str(reg_hana_err))
+                    except Exception:
+                        pass
 
             # ── Non-HANA / fallback paths (skip when filtered period has 0 revenue) ──
             if leading_region == "N/A" and not (is_filtered and total_revenue <= 0):
@@ -3748,6 +3758,11 @@ ORDER BY yr DESC"""
                     billing_scope = str(b_row["cust_count"])
             except Exception as b_err:
                 print(f"[Default Metrics] HANA Billing Scope failed: {b_err}", flush=True)
+                try:
+                    from utils.logger_service import log_system_error
+                    log_system_error(session_id=session_id, module_name="key_metrics:billing_scope", error_msg=str(b_err))
+                except Exception:
+                    pass
                 pass
 
             # 6 to 10 & 12: CustomerMaster-based KPIs in a single fast query
@@ -3908,6 +3923,11 @@ ORDER BY yr DESC"""
                                 att_subtext = f"Inactive in {target_yr_str}"
                 except Exception as cm_err:
                     print(f"[Default Metrics] HANA CustomerMaster KPIs query failed: {cm_err}", flush=True)
+                    try:
+                        from utils.logger_service import log_system_error
+                        log_system_error(session_id=session_id, module_name="key_metrics:customer_master_kpis", error_msg=str(cm_err))
+                    except Exception:
+                        pass
                     pass
 
         else:
@@ -4231,6 +4251,11 @@ ORDER BY yr DESC"""
                             achievement_val = f"{ach:.2f}%"
             except Exception as e:
                 print(f"[Default Metrics] Sales target query failed: {e}", flush=True)
+                try:
+                    from utils.logger_service import log_system_error
+                    log_system_error(session_id=session_id, module_name="key_metrics:sales_target", error_msg=str(e))
+                except Exception:
+                    pass
 
         # 12. New Dealer (Onboarded in current operational year, e.g. 2026)
         target_yr_str = str(current_year_num) if current_year_num else str(datetime.now().year)
