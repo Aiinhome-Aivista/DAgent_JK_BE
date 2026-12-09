@@ -413,7 +413,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             CASE
                 WHEN UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%NEPAL%'
                   OR UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%BHUTAN%'
-                THEN 'Export (Nepal & Bhutan)'
+                THEN 'Export'
                 WHEN (
                     TRIM(COALESCE(T."CAT_CODE", C."CAT_CODE", '')) IN ('B1', 'H1', 'S1')
                     OR UPPER(TRIM(COALESCE(C."CAT_DESC", ''))) IN ('MOTOR', '3WH', 'SCOOTER', '3W', 'MOTORCYCLE')
@@ -451,7 +451,7 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             CASE
                 WHEN UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%NEPAL%'
                   OR UPPER(TRIM(COALESCE(zm."NAME", ''))) LIKE '%BHUTAN%'
-                THEN 'Export (Nepal & Bhutan)'
+                THEN 'Export'
                 WHEN (
                     TRIM(COALESCE(T."CAT_CODE", C."CAT_CODE", '')) IN ('B1', 'H1', 'S1')
                     OR UPPER(TRIM(COALESCE(C."CAT_DESC", ''))) IN ('MOTOR', '3WH', 'SCOOTER', '3W', 'MOTORCYCLE')

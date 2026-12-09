@@ -4525,10 +4525,8 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
     _common = _default_metrics_common_where("s")
 
     today = date.today()
-    try:
-        win_from = today.replace(year=today.year - 4)
-    except ValueError:
-        win_from = today.replace(year=today.year - 4, day=28)
+    # Need current FY + 2 prior active FYs (2024..2026) + 1 baseline FY (2023) for YoY/Attrition; skip 2022.
+    win_from = date(today.year - 3, 3, 28)
     win_from_s = win_from.isoformat()
     win_to_s = (today + timedelta(days=2)).isoformat()
 
@@ -4541,116 +4539,27 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
     }
     failed_fys = set()
 
-    months = list_rep_months(cursor, schema, win_from_s, win_to_s)
     fys = list_fin_years(cursor, schema, win_from_s, win_to_s)
-    print(f"[Bulk Sync Key Metrics] chunked: {len(months)} reporting months, {len(fys)} financial years "
+    print(f"[Bulk Sync Key Metrics] year-wise chunked: {len(fys)} financial years "
           f"(window {win_from_s}..{win_to_s}, boundary {boundary})", flush=True)
 
     cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
 
-    def _cal_month(rm):
-        return (f'(SELECT "Date_", CAST("FIN_YEAR" AS INT) AS FY FROM "{schema}"."{CALENDAR_VIEW}" '
-                f'WHERE "REP_MONTH" = \'{rm}\' AND "FIN_YEAR" IS NOT NULL)')
-
-    # ── one reporting month: revenue + top tyre + leading region ──────────────────────────────
-    def _month_chunk(ch):
-        rm, d_from, d_to, _fy = ch
-        if not rm.isdigit() or len(rm) != 6:
-            return None
-        yr, mo = int(rm[:4]), int(rm[4:6])
-        cal = _cal_month(rm)
-
-        src = build_sales_source(
-            schema, d_from, d_to, ["invoice_date", "ndp_value", "dealer_code", "SKU"],
-            boundary=boundary, alias="s", common_where=_common
-        )
-
-        rev_sql = f"""
-            SELECT da.FY, ROUND(SUM(COALESCE(x."ndp_value", 0)) / 10000000, 2)
-            FROM ({src}) x
-            INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
-            GROUP BY da.FY
-        """
-        cursor.execute(rev_sql)
-        rev_rows = cursor.fetchall()
-
-        tyre_sql = f"""
-            SELECT a.FY,
-                   COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) AS TT,
-                   ROUND(SUM(a.V) / 10000000, 2) AS TOTAL_REV
-            FROM (
-                SELECT da.FY AS FY, x."SKU" AS SKU, SUM(COALESCE(x."ndp_value", 0)) AS V
-                FROM ({src}) x
-                INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
-                GROUP BY da.FY, x."SKU"
-            ) a
-            INNER JOIN ({sku_dim_sql(schema)}) sd ON sd.MATNR_T = TRIM(a.SKU)
-            LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
-            WHERE {get_tyre_sku_filter("sd")}
-              AND COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) IS NOT NULL
-            GROUP BY a.FY, COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0'))
-        """
-        cursor.execute(tyre_sql)
-        tyre_rows = cursor.fetchall()
-
-        reg_sql = f"""
-            SELECT a.FY,
-                   COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'N/A') AS REGION_NAME,
-                   ROUND(SUM(a.V) / 10000000, 2) AS TOTAL_REV
-            FROM (
-                SELECT da.FY AS FY, LTRIM(TRIM(x."dealer_code"), '0') AS DLR, SUM(COALESCE(x."ndp_value", 0)) AS V
-                FROM ({src}) x
-                INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
-                GROUP BY da.FY, LTRIM(TRIM(x."dealer_code"), '0')
-            ) a
-            INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK",))}) cmd ON cmd.KUNNR_N = a.DLR
-            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
-            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
-            GROUP BY a.FY, rm."region_name", rm."region_code"
-        """
-        cursor.execute(reg_sql)
-        reg_rows = cursor.fetchall()
-        return yr, mo, rev_rows, tyre_rows, reg_rows
-
     def _per_fy_top(maps, key_fn):
         return {k: max(v.items(), key=lambda kv: kv[1])[0] for k, v in maps.items() if v}
 
     month_tyre, fy_tyre, month_reg, fy_reg = {}, {}, {}, {}
-    for ch, res in run_chunked("Bulk Sync Key Metrics:month", months, _month_chunk):
-        if res is None:
-            if ch[3] is not None:
-                failed_fys.add(ch[3])
-            continue
-        yr, mo, rev_rows, tyre_rows, reg_rows = res
-        for r in rev_rows:
-            v = float(r[1]) if r[1] is not None else 0.0
-            out["monthly_rev"][(yr, mo)] = round(out["monthly_rev"].get((yr, mo), 0.0) + v, 2)
-            if r[0] is not None:
-                fy = int(r[0])
-                out["fin_year_rev"][fy] = round(out["fin_year_rev"].get(fy, 0.0) + v, 2)
-        for r in tyre_rows:
-            fy, t_type, v = r[0], (str(r[1]).strip() if r[1] else "N/A"), (float(r[2]) if r[2] is not None else 0.0)
-            month_tyre.setdefault((yr, mo), {})[t_type] = month_tyre.get((yr, mo), {}).get(t_type, 0.0) + v
-            if fy is not None:
-                fy_tyre.setdefault(int(fy), {})[t_type] = fy_tyre.get(int(fy), {}).get(t_type, 0.0) + v
-        for r in reg_rows:
-            fy, reg, v = r[0], (str(r[1]).strip().upper() if r[1] else "N/A"), (float(r[2]) if r[2] is not None else 0.0)
-            month_reg.setdefault((yr, mo), {})[reg] = month_reg.get((yr, mo), {}).get(reg, 0.0) + v
-            if fy is not None:
-                fy_reg.setdefault(int(fy), {})[reg] = fy_reg.get(int(fy), {}).get(reg, 0.0) + v
-
-    out["monthly_top_tyre"] = _per_fy_top(month_tyre, None)
-    out["fin_year_top_tyre"] = _per_fy_top(fy_tyre, None)
-    out["monthly_lead_reg"] = _per_fy_top(month_reg, None)
-    out["fin_year_lead_reg"] = _per_fy_top(fy_reg, None)
-
-    # ── one financial year: billing scope (FY / quarter / month) + attrition dealer set ───────
     fy_dealers = {}
 
+    # ── one financial year: revenue + top tyre + leading region + billing scope + attrition ──
     def _fy_chunk(ch):
         fy, d_from, d_to = ch
-        src = build_sales_source(
+        src_rev = build_sales_source(
+            schema, d_from, d_to, ["invoice_date", "ndp_value", "dealer_code", "SKU"],
+            boundary=boundary, alias="s", common_where=_common
+        )
+        src_bs = build_sales_source(
             schema, d_from, d_to, ["invoice_date", "dealer_code"],
             boundary=boundary, alias="s", common_where=_common
         )
@@ -4659,9 +4568,56 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
                f'CAST(SUBSTRING(CAST("REP_MONTH" AS VARCHAR), 5, 2) AS INT) AS MO '
                f'FROM "{schema}"."{CALENDAR_VIEW}" '
                f'WHERE CAST("FIN_YEAR" AS INT) = {int(fy)} AND "REP_MONTH" IS NOT NULL)')
+
+        rev_sql = f"""
+            SELECT da.FY, da.YR, da.MO, ROUND(SUM(COALESCE(x."ndp_value", 0)) / 10000000, 2)
+            FROM ({src_rev}) x
+            INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
+            GROUP BY da.FY, da.YR, da.MO
+        """
+        cursor.execute(rev_sql)
+        rev_rows = cursor.fetchall()
+
+        tyre_sql = f"""
+            SELECT a.FY, a.YR, a.MO,
+                   COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) AS TT,
+                   ROUND(SUM(a.V) / 10000000, 2) AS TOTAL_REV
+            FROM (
+                SELECT da.FY AS FY, da.YR AS YR, da.MO AS MO, x."SKU" AS SKU, SUM(COALESCE(x."ndp_value", 0)) AS V
+                FROM ({src_rev}) x
+                INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
+                GROUP BY da.FY, da.YR, da.MO, x."SKU"
+            ) a
+            INNER JOIN ({sku_dim_sql(schema)}) sd ON sd.MATNR_T = TRIM(a.SKU)
+            LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
+            WHERE {get_tyre_sku_filter("sd")}
+              AND COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) IS NOT NULL
+            GROUP BY a.FY, a.YR, a.MO, COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0'))
+        """
+        cursor.execute(tyre_sql)
+        tyre_rows = cursor.fetchall()
+
+        reg_sql = f"""
+            SELECT a.FY, a.YR, a.MO,
+                   COALESCE(NULLIF(TRIM(rm."region_name"), ''), NULLIF(TRIM(rm."region_code"), ''), 'N/A') AS REGION_NAME,
+                   ROUND(SUM(a.V) / 10000000, 2) AS TOTAL_REV
+            FROM (
+                SELECT da.FY AS FY, da.YR AS YR, da.MO AS MO, LTRIM(TRIM(x."dealer_code"), '0') AS DLR, SUM(COALESCE(x."ndp_value", 0)) AS V
+                FROM ({src_rev}) x
+                INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
+                GROUP BY da.FY, da.YR, da.MO, LTRIM(TRIM(x."dealer_code"), '0')
+            ) a
+            INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK",))}) cmd ON cmd.KUNNR_N = a.DLR
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
+            GROUP BY a.FY, a.YR, a.MO, rm."region_name", rm."region_code"
+        """
+        cursor.execute(reg_sql)
+        reg_rows = cursor.fetchall()
+
         bs_sql = f"""
             SELECT da.FY, da.QTR, da.YR, da.MO, COUNT(DISTINCT x."dealer_code") AS CNT
-            FROM ({src}) x
+            FROM ({src_bs}) x
             INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
             GROUP BY GROUPING SETS ((da.FY), (da.FY, da.QTR), (da.YR, da.MO))
         """
@@ -4670,18 +4626,37 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
 
         att_sql = f"""
             SELECT DISTINCT LTRIM(TRIM(TO_VARCHAR(x."dealer_code")), '0')
-            FROM ({src}) x
+            FROM ({src_bs}) x
             INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
         """
         cursor.execute(att_sql)
         dealers = {str(r[0]) for r in cursor.fetchall() if r and r[0] is not None}
-        return int(fy), bs_rows, dealers
+        return int(fy), rev_rows, tyre_rows, reg_rows, bs_rows, dealers
 
     for ch, res in run_chunked("Bulk Sync Key Metrics:fy", fys, _fy_chunk):
         if res is None:
             failed_fys.add(ch[0])
             continue
-        fy, bs_rows, dealers = res
+        fy, rev_rows, tyre_rows, reg_rows, bs_rows, dealers = res
+        for r in rev_rows:
+            yr, mo = int(r[1]), int(r[2])
+            v = float(r[3]) if r[3] is not None else 0.0
+            out["monthly_rev"][(yr, mo)] = round(out["monthly_rev"].get((yr, mo), 0.0) + v, 2)
+            if r[0] is not None:
+                fy_k = int(r[0])
+                out["fin_year_rev"][fy_k] = round(out["fin_year_rev"].get(fy_k, 0.0) + v, 2)
+        for r in tyre_rows:
+            yr, mo = int(r[1]), int(r[2])
+            fy_v, t_type, v = r[0], (str(r[3]).strip() if r[3] else "N/A"), (float(r[4]) if r[4] is not None else 0.0)
+            month_tyre.setdefault((yr, mo), {})[t_type] = month_tyre.get((yr, mo), {}).get(t_type, 0.0) + v
+            if fy_v is not None:
+                fy_tyre.setdefault(int(fy_v), {})[t_type] = fy_tyre.get(int(fy_v), {}).get(t_type, 0.0) + v
+        for r in reg_rows:
+            yr, mo = int(r[1]), int(r[2])
+            fy_v, reg, v = r[0], (str(r[3]).strip().upper() if r[3] else "N/A"), (float(r[4]) if r[4] is not None else 0.0)
+            month_reg.setdefault((yr, mo), {})[reg] = month_reg.get((yr, mo), {}).get(reg, 0.0) + v
+            if fy_v is not None:
+                fy_reg.setdefault(int(fy_v), {})[reg] = fy_reg.get(int(fy_v), {}).get(reg, 0.0) + v
         for r in bs_rows:
             fy_k, q_k, yr_k, mo_k, cnt_v = r[0], r[1], r[2], r[3], int(r[4] or 0)
             if fy_k is not None and q_k is None and yr_k is None:
@@ -4691,6 +4666,11 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
             elif yr_k is not None and mo_k is not None and fy_k is None:
                 out["monthly_bscope"][(int(yr_k), int(mo_k))] = cnt_v
         fy_dealers[fy] = dealers
+
+    out["monthly_top_tyre"] = _per_fy_top(month_tyre, None)
+    out["fin_year_top_tyre"] = _per_fy_top(fy_tyre, None)
+    out["monthly_lead_reg"] = _per_fy_top(month_reg, None)
+    out["fin_year_lead_reg"] = _per_fy_top(fy_reg, None)
 
     # attrition(FY+1) = dealers billed in FY but not in FY+1 (only when FY+1 has any billing)
     for p, p_set in fy_dealers.items():
