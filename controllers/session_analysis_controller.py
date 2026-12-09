@@ -2059,6 +2059,8 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
 
     from helper.sap_connection import get_rolling_sales_boundary
     boundary_date = get_rolling_sales_boundary(cur, schema)
+    from helper.sales_filter_helper import prime_cancel_columns
+    prime_cancel_columns(cur, schema)
 
     # 1. Dynamically fetch latest available transaction date (anchor date) from live transactions
     max_dt_str = None
@@ -2066,7 +2068,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         try:
             cur.execute(f'''
                 SELECT TO_VARCHAR(MAX(s."invoice_date"), 'YYYY-MM-DD') 
-                FROM "{schema}"."{curr_view}" s 
+                FROM "{schema}"."{curr_view}" s
                 WHERE s."invoice_date" IS NOT NULL
                   AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
                   AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
@@ -2081,7 +2083,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         try:
             cur.execute(f'''
                 SELECT TO_VARCHAR(MAX(s."invoice_date"), 'YYYY-MM-DD') 
-                FROM "{schema}"."{hist_view}" s 
+                FROM "{schema}"."{hist_view}" s
                 WHERE s."invoice_date" IS NOT NULL
                   AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
                   AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
@@ -2119,20 +2121,22 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     s."indicator_cancel", s."dealer_code", s."SKU", s."FKART", COALESCE(s."ndp_value", 0) AS "invoice_value", s."Tyre_Quantity"'''
     global_repl_filter = get_common_sales_where_clause("s", include_land1=True)
 
+    # Memory-safe fact sources (shared builder): date + business filters + the cancelled-invoice NOT EXISTS
+    # are applied INSIDE each fact branch; History/Current routed by the rolling boundary.
+    from helper.sales_filter_helper import build_sales_source
+    _LEGACY_ALL_CH_WHERE = (
+        's."distribution_channel" IN (\'10\', \'20\', \'30\', \'40\', 10, 20, 30, 40) '
+        'AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))')
+    _LEGACY_CH10_WHERE = (
+        '(s."distribution_channel" = \'10\' OR s."distribution_channel" = 10) '
+        'AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))')
     if curr_view and hist_view:
-        sales_source = f'''(
-            SELECT {sales_cols}
-            FROM "{schema}"."{curr_view}" s
-            WHERE s."invoice_date" >= '{year_start}' AND s."invoice_date" >= '{boundary_date}'
-              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-            UNION ALL
-            SELECT {sales_cols}
-            FROM "{schema}"."{hist_view}" s
-            WHERE s."invoice_date" >= '{year_start}' AND s."invoice_date" < '{boundary_date}'
-              AND s."distribution_channel" IN ('10', '20', '30', '40', 10, 20, 30, 40)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-        )'''
+        _ys = year_start or f"{current_year}-01-01"
+        # Original rule kept as-is: channels 10-40, cancel = NOT IN ('X','Y','1'); the replacement
+        # filter (global_repl_filter) is applied later in each query's WHERE.
+        sales_source = "(" + build_sales_source(
+            schema, _ys, None, select_sql=sales_cols, boundary=boundary_date, alias="s",
+            common_where=_LEGACY_ALL_CH_WHERE) + ")"
     elif curr_view:
         sales_source = f'''(
             SELECT {sales_cols}
@@ -2150,36 +2154,18 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
               AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
         )'''
 
+    sales_source_all = sales_source
+
     print(f"[CoreKPI-HANA] Rolling date window: Max Date = {max_dt_str}, Last 30 Days = {dt_30d_str} to {max_dt_str}, Prev 30 Days = {dt_60d_str} to {dt_31d_prev_str}", flush=True)
 
     # Pruned Sales Sources for Last 30 Days and Last 60 Days (Pushes date + channel + cancel filters down directly to HANA partitions)
     if curr_view and hist_view:
-        sales_source_30d = f'''(
-            SELECT {sales_cols}
-            FROM "{schema}"."{curr_view}" s
-            WHERE s."invoice_date" >= '{dt_30d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" >= '{boundary_date}'
-              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-            UNION ALL
-            SELECT {sales_cols}
-            FROM "{schema}"."{hist_view}" s
-            WHERE s."invoice_date" >= '{dt_30d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" < '{boundary_date}'
-              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-        )'''
-        sales_source_60d = f'''(
-            SELECT {sales_cols}
-            FROM "{schema}"."{curr_view}" s
-            WHERE s."invoice_date" >= '{dt_60d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" >= '{boundary_date}'
-              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-            UNION ALL
-            SELECT {sales_cols}
-            FROM "{schema}"."{hist_view}" s
-            WHERE s."invoice_date" >= '{dt_60d_str}' AND s."invoice_date" <= '{max_dt_str}' AND s."invoice_date" < '{boundary_date}'
-              AND (s."distribution_channel" = '10' OR s."distribution_channel" = 10)
-              AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
-        )'''
+        sales_source_30d = "(" + build_sales_source(
+            schema, dt_30d_str, max_dt_str, select_sql=sales_cols, boundary=boundary_date, alias="s",
+            common_where=_LEGACY_CH10_WHERE) + ")"
+        sales_source_60d = "(" + build_sales_source(
+            schema, dt_60d_str, max_dt_str, select_sql=sales_cols, boundary=boundary_date, alias="s",
+            common_where=_LEGACY_CH10_WHERE) + ")"
     elif curr_view:
         sales_source_30d = f'''(
             SELECT {sales_cols}
@@ -2231,25 +2217,36 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
     # 2. indicator_cancel NOT IN ('X', 'Y', '1')
     # 3. Customer Master validation: KLABC <> 'X'
     # Note: Multi-column join on CancelledSalesInvoice is bypassed on HANA as indicator_cancel is present on fact views
+    # Active customers only (INNER JOIN semantics, COALESCE(KLABC,'') <> 'X'), one row per normalised key.
+    _cust_dim = f"""SELECT LTRIM(TRIM("KUNNR"), '0') AS KUNNR_N, MAX("KUNNR") AS "KUNNR", MAX("NAME1") AS "NAME1", MAX("BNAME") AS "BNAME", MAX("KTOKD") AS "KTOKD", MAX("CH_TYPE") AS "CH_TYPE", MAX("KLABC") AS "KLABC", MAX("BZIRK") AS "BZIRK" FROM "{schema}"."{cust_view}" WHERE COALESCE("KLABC", '') <> 'X' GROUP BY LTRIM(TRIM("KUNNR"), '0')""" if cust_view else ""
     sales_where = f'WHERE s."invoice_date" IS NOT NULL AND {global_repl_filter}'
+
+    # ---- memory/CPU-safe building blocks (no change to any business rule) ----------------------------
+    # Fact rows are filtered with the very same `sales_where` and aggregated to (dealer[, SKU]) FIRST;
+    # only that small result is joined to the dimensions on single-equality keys.
+    def _agg(src, keys, extra_where=""):
+        k = ", ".join(f's."{c}"' for c in keys)
+        ew = (" " + extra_where) if extra_where else ""
+        return (f'(SELECT {k}, SUM(COALESCE(s."invoice_value", 0)) AS "invoice_value" '
+                f'FROM {src} s {sales_where}{ew} GROUP BY {k})')
+
+    def _sku_dim(cols):
+        sel = ", ".join(f'MAX("{c}") AS "{c}"' for c in cols)
+        return f'(SELECT TRIM("MATNR") AS MATNR_T, {sel} FROM "{schema}"."{sku_view}" GROUP BY TRIM("MATNR"))'
+
+    _w30 = f'AND s."invoice_date" BETWEEN \'{dt_30d_str}\' AND \'{max_dt_str}\''
+    # all customers (incl. KLABC = 'X') one row per LTRIM(KUNNR,'0'): replaces the 2-branch OR join
+    _cust_all = (f'(SELECT LTRIM("KUNNR", \'0\') AS KL, MAX("KLABC") AS "KLABC", MAX("NAME1") AS "NAME1", '
+                 f'MAX("BNAME") AS "BNAME" FROM "{schema}"."{cust_view or "ZIVF_CustomerMaster_01_MD"}" '
+                 f'GROUP BY LTRIM("KUNNR", \'0\'))')
     sales_where_all_channels = f'WHERE s."invoice_date" IS NOT NULL AND s."distribution_channel" IN (\'10\', \'20\', \'30\', \'40\', 10, 20, 30, 40) AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))'
 
     # Customer Master global filter: KLABC <> 'X'
     cust_join = f"""
-        INNER JOIN "{schema}"."{cust_view}" cm ON (
-            (s."dealer_code" = cm."KUNNR" OR
-             TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM s."dealer_code") OR
-             LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
-            AND (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-        )
+        INNER JOIN ({_cust_dim}) cm ON cm.KUNNR_N = LTRIM(TRIM(s."dealer_code"), '0')
     """ if cust_view else ""
     cust_join_left = f"""
-        LEFT JOIN "{schema}"."{cust_view}" cm ON (
-            (s."dealer_code" = cm."KUNNR" OR
-             TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM s."dealer_code") OR
-             LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
-            AND (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-        )
+        LEFT JOIN ({_cust_dim}) cm ON cm.KUNNR_N = LTRIM(TRIM(s."dealer_code"), '0')
     """ if cust_view else ""
 
     # ---------- 1. Overall Performance (Combined into 1 single ultra-fast query) ----------
@@ -2425,10 +2422,9 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     ELSE COALESCE(NULLIF(TRIM(sk."CONSTUCTION"), ''), NULLIF(TRIM(sk."BULD_TYPE"), ''), 'Unknown')
                 END AS construction_description,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {sales_source} s
+            FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
             {cust_join}
-            INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            {sales_where}
+            INNER JOIN {_sku_dim(('CONSTUCTION', 'BULD_TYPE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
             GROUP BY CASE 
                 WHEN UPPER(TRIM(sk."CONSTUCTION")) IN ('2', 'RADIAL') OR UPPER(TRIM(sk."CONSTUCTION")) LIKE '%RADIAL%' THEN 'Radial'
                 WHEN UPPER(TRIM(sk."CONSTUCTION")) IN ('1', 'BIAS') OR UPPER(TRIM(sk."CONSTUCTION")) LIKE '%BIAS%' THEN 'Bias'
@@ -2442,10 +2438,9 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             SELECT
                 COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS product_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {sales_source} s
+            FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
             {cust_join}
-            INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            {sales_where}
+            INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
             GROUP BY COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
             ORDER BY revenue DESC
             LIMIT 5
@@ -2455,10 +2450,9 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             SELECT
                 COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS product_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {sales_source} s
+            FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
             {cust_join}
-            INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            {sales_where}
+            INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
             GROUP BY COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
             ORDER BY revenue ASC
             LIMIT 5
@@ -2472,13 +2466,11 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                         cat."CAT_DESC" AS category_name,
                         COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS sku_title,
                         SUM(COALESCE(s."invoice_value", 0)) AS sku_rev
-                    FROM {sales_source_30d} s
+                    FROM {_agg(sales_source_30d, ('dealer_code', 'SKU'), _w30)} s
                     {cust_join}
-                    INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
+                    INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE', 'CAT_CODE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
                     INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
-                    {sales_where}
-                    AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
-                    AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
+                    WHERE cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
                     GROUP BY cat."CAT_DESC", COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
                 ),
                 CatTotals AS (
@@ -2510,20 +2502,10 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
     # Customer Master business filter: KLABC <> 'X'
     if cust_view:
         cust_join = f"""
-            INNER JOIN "{schema}"."{cust_view}" cm ON (
-                (s."dealer_code" = cm."KUNNR" OR
-                 TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM s."dealer_code") OR
-                 LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
-                AND (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-            )
+            INNER JOIN ({_cust_dim}) cm ON cm.KUNNR_N = LTRIM(TRIM(s."dealer_code"), '0')
         """
         cust_join_left = f"""
-            LEFT JOIN "{schema}"."{cust_view}" cm ON (
-                (s."dealer_code" = cm."KUNNR" OR
-                 TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM s."dealer_code") OR
-                 LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
-                AND (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-            )
+            LEFT JOIN ({_cust_dim}) cm ON cm.KUNNR_N = LTRIM(TRIM(s."dealer_code"), '0')
         """
         run("top_customer", f"""
             SELECT
@@ -2732,8 +2714,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     c.prev_rev,
                     ROUND(((c.prev_rev - c.curr_rev) * 1.0 / NULLIF(c.prev_rev, 0)) * 100.0, 2) AS decline_pct
                 FROM customer_30d c
-                LEFT JOIN "{schema}"."{cust_view or 'ZIVF_CustomerMaster_01_MD'}" cm 
-                    ON (c."dealer_code" = cm."KUNNR" OR LTRIM(c."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
+                LEFT JOIN {_cust_all} cm ON LTRIM(c."dealer_code", '0') = cm.KL
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
             SELECT 
@@ -2761,8 +2742,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     ROUND(c.prev_rev / 10000000.0, 2) AS prev_30d_rev_cr,
                     ROUND((c.curr_rev - c.prev_rev) * 100.0 / NULLIF(c.prev_rev, 0), 2) AS decline_pct
                 FROM customer_30d c
-                LEFT JOIN "{schema}"."{cust_view or 'ZIVF_CustomerMaster_01_MD'}" cm 
-                    ON (c."dealer_code" = cm."KUNNR" OR LTRIM(c."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
+                LEFT JOIN {_cust_all} cm ON LTRIM(c."dealer_code", '0') = cm.KL
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
             SELECT 
@@ -2797,8 +2777,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     ROUND(cb.total_historical_rev / 100000.0, 2) AS historical_sales_lakhs,
                     cb.curr_rev AS recent_30d_sales
                 FROM cust_billing cb
-                LEFT JOIN "{schema}"."{cust_view or 'ZIVF_CustomerMaster_01_MD'}" cm 
-                    ON (cb."dealer_code" = cm."KUNNR" OR LTRIM(cb."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
+                LEFT JOIN {_cust_all} cm ON LTRIM(cb."dealer_code", '0') = cm.KL
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
         """)
@@ -2824,8 +2803,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     cu.total_historical_units AS historical_total_units_sold,
                     cu.recent_30_days_units_sold
                 FROM cust_units cu
-                LEFT JOIN "{schema}"."{cust_view or 'ZIVF_CustomerMaster_01_MD'}" cm 
-                    ON (cu."dealer_code" = cm."KUNNR" OR LTRIM(cu."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
+                LEFT JOIN {_cust_all} cm ON LTRIM(cu."dealer_code", '0') = cm.KL
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
         """)
@@ -2900,12 +2878,10 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             SELECT
                 tm."NAME" AS territory_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr
-            FROM {sales_source_30d} s
+            FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
             {cust_join}
             {terr_join}
-            {sales_where}
-            AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
-            AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
+            WHERE tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
             GROUP BY tm."NAME"
             ORDER BY revenue_cr DESC
             LIMIT 5
@@ -2916,12 +2892,10 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                 tm."NAME" AS territory_name,
                 SUM(COALESCE(s."invoice_value", 0)) AS revenue_raw,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 4) AS revenue_cr
-            FROM {sales_source_30d} s
+            FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
             {cust_join}
             {terr_join}
-            {sales_where}
-            AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
-            AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
+            WHERE tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
             GROUP BY tm."NAME"
             HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
             ORDER BY SUM(COALESCE(s."invoice_value", 0)) ASC
@@ -2933,13 +2907,11 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                 SELECT
                     rm."region_name" AS region_name,
                     ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr
-                FROM {sales_source_30d} s
+                FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
                 {cust_join}
                 {terr_join}
                 {reg_join}
-                {sales_where}
-                AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
-                AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
+                WHERE rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
                 GROUP BY rm."region_name"
                 ORDER BY revenue_cr DESC
                 LIMIT 5
@@ -2950,13 +2922,11 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     rm."region_name" AS region_name,
                     SUM(COALESCE(s."invoice_value", 0)) AS revenue_raw,
                     ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 4) AS revenue_cr
-                FROM {sales_source_30d} s
+                FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
                 {cust_join}
                 {terr_join}
                 {reg_join}
-                {sales_where}
-                AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
-                AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
+                WHERE rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
                 GROUP BY rm."region_name"
                 HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
                 ORDER BY SUM(COALESCE(s."invoice_value", 0)) ASC
@@ -2974,7 +2944,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             ROUND(SUM(CASE WHEN CAST(s."distribution_channel" AS VARCHAR(10)) = '20' THEN COALESCE(s."invoice_value", 0) ELSE 0 END) * 100.0 / NULLIF(SUM(COALESCE(s."invoice_value", 0)), 0), 2) AS oem_pct,
             ROUND(SUM(CASE WHEN CAST(s."distribution_channel" AS VARCHAR(10)) = '30' THEN COALESCE(s."invoice_value", 0) ELSE 0 END) * 100.0 / NULLIF(SUM(COALESCE(s."invoice_value", 0)), 0), 2) AS stu_pct,
             ROUND(SUM(CASE WHEN CAST(s."distribution_channel" AS VARCHAR(10)) = '40' THEN COALESCE(s."invoice_value", 0) ELSE 0 END) * 100.0 / NULLIF(SUM(COALESCE(s."invoice_value", 0)), 0), 2) AS def_pct
-        FROM {sales_source} s
+        FROM {sales_source_all} s
         {sales_where_all_channels}
     """)
 
@@ -2987,8 +2957,8 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                 WHEN '40' THEN 'DEF'
             END AS distribution_name,
             ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue,
-            ROUND(SUM(COALESCE(s."invoice_value", 0)) * 100.0 / NULLIF((SELECT SUM(COALESCE(s_tot."invoice_value", 0)) FROM {sales_source} s_tot {sales_where_all_channels.replace('s."', 's_tot."')}), 0), 2) AS contribution_percentage
-        FROM {sales_source} s
+            ROUND(SUM(COALESCE(s."invoice_value", 0)) * 100.0 / NULLIF((SELECT SUM(COALESCE(s_tot."invoice_value", 0)) FROM {sales_source_all} s_tot {sales_where_all_channels.replace('s."', 's_tot."')}), 0), 2) AS contribution_percentage
+        FROM {sales_source_all} s
         {sales_where_all_channels}
         GROUP BY CASE CAST(s."distribution_channel" AS VARCHAR(10))
             WHEN '10' THEN 'Replacement'

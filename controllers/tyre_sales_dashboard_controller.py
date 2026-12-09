@@ -356,6 +356,98 @@ def ensure_tyre_sales_table(conn):
 # 3. Bulk Sync Permutations (For Scheduler & Sync Now Button)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _tyre_sales_hana_chunked(cursor, schema):
+    """
+    Memory-safe extraction for the Top-10 tyre rollups.
+    One HANA statement per reporting month (never the whole history):
+      1. fact rows of that month are filtered (standard common filter) + active-dealer semi-join
+         INSIDE the fact branches and aggregated to (dealer, SKU) first;
+      2. only then joined to the (deduplicated) customer / SKU / category / territory / region / zone
+         dimensions on single-equality keys.
+    Business rules identical to the original: both fact views, tyre filter on the joined category code.
+    Returns the same row dicts the old 2-query extraction produced, or None if ANY chunk failed
+    (a partial result would silently understate sales).
+    """
+    from datetime import date, timedelta
+    from helper.sap_connection import get_rolling_sales_boundary
+    from helper.sales_filter_helper import (
+        prime_cancel_columns, build_sales_source, active_dealer_cond, list_rep_months, get_rep_year_bounds,
+        customer_dim_sql, sku_dim_sql, get_tyre_sku_filter, run_chunked, CALENDAR_VIEW
+    )
+
+    prime_cancel_columns(cursor, schema)
+    boundary = get_rolling_sales_boundary(cursor, schema)
+    rep_2024_s, _ = get_rep_year_bounds(cursor, schema, 2024)
+    start_2024 = rep_2024_s or "2024-01-01"
+    win_to = (date.today() + timedelta(days=2)).isoformat()
+    months = list_rep_months(cursor, schema, start_2024, win_to)
+    print(f"[Bulk Sync Tyre Sales] chunked: {len(months)} reporting months from {start_2024} (boundary {boundary})", flush=True)
+
+    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
+    construction_case = """CASE TRIM(sd."CONSTUCTION")
+                            WHEN '1' THEN 'Bias' WHEN '2' THEN 'Radial' WHEN '3' THEN 'Bias'
+                            WHEN '4' THEN 'Bias' WHEN '5' THEN 'Radial' WHEN '6' THEN 'Bias'
+                            ELSE 'Others' END"""
+
+    def _chunk(ch):
+        rm, d_from, d_to, _fy = ch
+        if not rm.isdigit() or len(rm) != 6:
+            return []
+        yr = int(rm[:4])
+        in_month = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
+                    f'WHERE "REP_MONTH" = \'{rm}\') AND ' + active_dealer_cond(schema, "s"))
+        src = build_sales_source(
+            schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value"],
+            boundary=None, alias="s", extra_where=in_month
+        )
+        sql = f"""
+            SELECT
+                COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN') AS ZONE_CODE,
+                COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN') AS REGION_CODE,
+                COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
+                COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN') AS CUSTOMER_CATEGORY,
+                COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
+                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
+                {yr} AS SALES_YEAR,
+                ROUND(SUM(a.V), 2) AS TOTAL_SALES
+            FROM (
+                SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(x."SKU") AS SKU_T,
+                       SUM(COALESCE(x."ndp_value", 0)) AS V
+                FROM ({src}) x
+                GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(x."SKU")
+            ) a
+            INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK", "CH_TYPE"))}) cmd ON cmd.KUNNR_N = a.DLR
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
+            LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON COALESCE(tm."P_ZONE", rm."zone_code") = zm."P_ZONE"
+            LEFT JOIN ({sku_dim_sql(schema, extra_columns=("TYRE_TYPE", "CONSTUCTION"))}) sd ON sd.MATNR_T = a.SKU_T
+            LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
+            WHERE (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
+            GROUP BY
+                COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
+                COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN'),
+                COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
+                COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN'),
+                COALESCE({construction_case}, 'UNKNOWN'),
+                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN')
+        """
+        cursor.execute(sql)
+        cols = [d[0] for d in cursor.description]
+        return [dict(zip(cols, r)) for r in cursor.fetchall()]
+
+    rows, failed = [], []
+    for ch, res in run_chunked("Bulk Sync Tyre Sales:month", months, _chunk):
+        if res is None:
+            failed.append(ch[0])
+        else:
+            rows.extend(res)
+    if failed:
+        print(f"[Bulk Sync Tyre Sales] chunk failures for reporting months {failed}", flush=True)
+        return None
+    return rows
+
+
 def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None):
     """
     Pre-calculates all Top 10 Tyre Types slices across
@@ -413,97 +505,10 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
     try:
         if is_hana:
             cursor = hana_conn.cursor()
-            from helper.sales_filter_helper import get_rep_year_bounds, get_common_sales_where_clause, get_common_customer_filter
-            rep_2024_s, _ = get_rep_year_bounds(cursor, sap_schema, 2024)
-            start_2024 = rep_2024_s or "2024-01-01"
-
-            # Execute 2 fast separate queries for CurrentSales and SalesHistory (>= 2024)
-            # Memory-safe and eliminates HANA UNION memory limits!
-            base_query_template = """
-                SELECT
-                    COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN') AS ZONE_CODE,
-                    COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(TRIM(cm."BZIRK"), ''), 'UNKNOWN') AS REGION_CODE,
-                    COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
-                    COALESCE(NULLIF(TRIM(cm."CH_TYPE"), ''), 'UNKNOWN') AS CUSTOMER_CATEGORY,
-                    COALESCE(
-                        CASE TRIM(sku."CONSTUCTION")
-                            WHEN '1' THEN 'Bias'
-                            WHEN '2' THEN 'Radial'
-                            WHEN '3' THEN 'Bias'
-                            WHEN '4' THEN 'Bias'
-                            WHEN '5' THEN 'Radial'
-                            WHEN '6' THEN 'Bias'
-                            ELSE 'Others'
-                        END,
-                        'UNKNOWN'
-                    ) AS CONSTRUCTION_TYPE,
-                    COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
-                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date")) AS SALES_YEAR,
-                    ROUND(SUM(COALESCE(s."ndp_value", 0)), 2) AS TOTAL_SALES
-                FROM "{schema}"."{table_name}" s
-                LEFT JOIN "{schema}"."ZITR_DayAttribute_01_TR" da
-                    ON s."invoice_date" = da."Date_"
-                INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm 
-                    ON (s."dealer_code" = cm."KUNNR" OR LPAD(TRIM(s."dealer_code"), 10, '0') = cm."KUNNR" OR LTRIM(s."dealer_code", '0') = LTRIM(cm."KUNNR", '0'))
-                LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm 
-                    ON (cm."BZIRK" = tm."BZIRK" OR TRIM(cm."BZIRK") = TRIM(tm."BZIRK"))
-                LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm 
-                    ON (tm."REGIO" = rm."region_code" OR TRIM(tm."REGIO") = TRIM(rm."region_code"))
-                LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm 
-                    ON (COALESCE(tm."P_ZONE", rm."zone_code") = zm."P_ZONE")
-                LEFT JOIN "{schema}"."ZIVR_SKUMaster_01_TR" sku 
-                    ON (TRIM(s."SKU") = TRIM(sku."MATNR"))
-                LEFT JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat 
-                    ON (TRIM(sku."CAT_CODE") = TRIM(cat."CAT_CODE"))
-                WHERE __COMMON_SALES_FILTER__
-                  AND __COMMON_CUST_FILTER__
-                  AND (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
-                  AND s."invoice_date" IS NOT NULL
-                  {extra_filter}
-                GROUP BY 
-                    COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
-                    COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(TRIM(cm."BZIRK"), ''), 'UNKNOWN'),
-                    COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
-                    COALESCE(NULLIF(TRIM(cm."CH_TYPE"), ''), 'UNKNOWN'),
-                    COALESCE(
-                        CASE TRIM(sku."CONSTUCTION")
-                            WHEN '1' THEN 'Bias'
-                            WHEN '2' THEN 'Radial'
-                            WHEN '3' THEN 'Bias'
-                            WHEN '4' THEN 'Bias'
-                            WHEN '5' THEN 'Radial'
-                            WHEN '6' THEN 'Bias'
-                            ELSE 'Others'
-                        END,
-                        'UNKNOWN'
-                    ),
-                    COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sku."TYRE_TYPE"), ''), 'UNKNOWN'),
-                    COALESCE(CAST(SUBSTRING(CAST(da."REP_MONTH" AS VARCHAR), 1, 4) AS INT), YEAR(s."invoice_date"))
-            """.replace("__COMMON_SALES_FILTER__", get_common_sales_where_clause("s", include_land1=True)).replace("__COMMON_CUST_FILTER__", get_common_customer_filter("cm"))
-
-            # 1. CurrentSales (2026 active)
-            sql_curr = base_query_template.format(
-                schema=sap_schema,
-                table_name="ZPVF_SD_CurrentSales_01_TR",
-                extra_filter=f"AND s.\"invoice_date\" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')"
-            )
-            try:
-                cursor.execute(sql_curr)
-                raw_rows.extend(fetchall_dict(cursor))
-            except Exception as e:
-                print(f"[Bulk Sync Tyre Sales] CurrentSales warning: {e}", flush=True)
-
-            # 2. SalesHistory (2024 - 2025)
-            sql_hist = base_query_template.format(
-                schema=sap_schema,
-                table_name="ZPVF_SD_SalesHistory_01_TR",
-                extra_filter=f"AND s.\"invoice_date\" >= TO_DATE('{start_2024}', 'YYYY-MM-DD')"
-            )
-            try:
-                cursor.execute(sql_hist)
-                raw_rows.extend(fetchall_dict(cursor))
-            except Exception as e:
-                print(f"[Bulk Sync Tyre Sales] SalesHistory warning: {e}", flush=True)
+            raw_rows = _tyre_sales_hana_chunked(cursor, sap_schema)
+            if raw_rows is None:
+                print("[Bulk Sync Tyre Sales] HANA extraction incomplete -> aborting, existing cached rows kept.", flush=True)
+                return False
 
         else:
             cursor = mysql_conn.cursor()

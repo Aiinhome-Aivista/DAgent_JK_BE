@@ -212,15 +212,10 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
         day_date = curr_to if str(selected_date).startswith(f"{curr_yr}-{str(curr_mo).zfill(2)}") else curr_month_end
         target_where = f'(CAST(tgt."YMONTH" AS VARCHAR) = \'{year_month}\' OR tgt."YMONTH" = \'{year_month}\')'
 
+    from helper.sap_connection import get_sheet_boundary
+    _bnd = get_sheet_boundary(cursor, schema)
     hana_sql = f"""
     WITH
-    BOUNDARY AS (
-        SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
-        FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
-          AND "SPART" IN ('10', '20')
-          AND COALESCE("indicator_cancel", '') <> 'X'
-    ),
     SALES_BASE AS (
         SELECT
             "invoice_date",
@@ -235,7 +230,6 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "indicator_cancel",
             "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-        CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
           AND "SPART" IN ('10', '20')
           AND (
@@ -243,7 +237,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
-          AND "invoice_date" < B.MIN_CURR_DATE
+          AND "invoice_date" < TO_DATE('{_bnd}', 'YYYY-MM-DD')
           AND COALESCE("indicator_cancel", '') <> 'X'
         UNION ALL
         SELECT
@@ -259,7 +253,6 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
             "indicator_cancel",
             "LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        CROSS JOIN BOUNDARY B
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
           AND "SPART" IN ('10', '20')
           AND (
@@ -267,7 +260,7 @@ def query_sales_report_by_values_hana(cursor, schema, year_month: str, selected_
               OR
               ("invoice_date" >= TO_DATE('{curr_from}', 'YYYY-MM-DD') AND "invoice_date" <= TO_DATE('{curr_month_end}', 'YYYY-MM-DD'))
           )
-          AND "invoice_date" >= B.MIN_CURR_DATE
+          AND "invoice_date" >= TO_DATE('{_bnd}', 'YYYY-MM-DD')
           AND COALESCE("indicator_cancel", '') <> 'X'
     ),
 

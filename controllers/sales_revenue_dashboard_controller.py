@@ -367,26 +367,31 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
     ),
     CURRENT_SALES AS
     (
+        -- each fact branch is filtered AND grouped by dealer first (SUM is additive), so only one row per
+        -- dealer reaches the customer / territory / region joins. Same filters, same totals.
         SELECT
             LPAD(TRIM(S."dealer_code"), 10, '0') AS CUSTOMER_CODE,
-            COALESCE(S."ndp_value", 0) AS SALES_VALUE
+            SUM(S.SALES_VALUE) AS SALES_VALUE
         FROM (
-            SELECT s."dealer_code", s."ndp_value", s."distribution_channel", s."indicator_cancel", s."invoice_date", s."invoice_number"
+            SELECT s."dealer_code", SUM(COALESCE(s."ndp_value", 0)) AS SALES_VALUE
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
             WHERE {sales_filter_s}
               AND s."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
               {end_year_cond_s}
+            GROUP BY s."dealer_code"
             UNION ALL
-            SELECT cs."dealer_code", cs."ndp_value", cs."distribution_channel", cs."indicator_cancel", cs."invoice_date", cs."invoice_number"
+            SELECT cs."dealer_code", SUM(COALESCE(cs."ndp_value", 0)) AS SALES_VALUE
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
             WHERE {sales_filter_cs}
               AND cs."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
               {end_year_cond_cs}
               AND NOT EXISTS (
-                  SELECT 1 FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" sh 
+                  SELECT 1 FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" sh
                   WHERE sh."invoice_number" = cs."invoice_number"
               )
+            GROUP BY cs."dealer_code"
         ) S
+        GROUP BY LPAD(TRIM(S."dealer_code"), 10, '0')
     )
     """
 
@@ -493,7 +498,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             INNER JOIN CUSTOMER_MAP C ON S.CUSTOMER_CODE = C.CUSTOMER_CODE
             INNER JOIN TERRITORY_MAP T ON C.BZIRK = T.BZIRK
             LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
-            GROUP BY T.BZIRK, COALESCE(NULLIF(T.TERRITORY_NAME, ''), T.BZIRK), 
+            GROUP BY T.BZIRK, COALESCE(NULLIF(T.TERRITORY_NAME, ''), T.BZIRK),
                      COALESCE(NULLIF(RM.REGION_NAME, ''), NULLIF(T.REGIO, ''), 'Other Region'),
                      COALESCE(NULLIF(RM.REGION_CODE, ''), NULLIF(T.REGIO, '')),
                      COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
@@ -511,7 +516,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             INNER JOIN TERRITORY_MAP T ON TRIM(P."TERR_CODE") = T.BZIRK
             LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
             WHERE P."YMONTH" LIKE '{plan_year_like}'
-            GROUP BY T.BZIRK, COALESCE(NULLIF(T.TERRITORY_NAME, ''), T.BZIRK), 
+            GROUP BY T.BZIRK, COALESCE(NULLIF(T.TERRITORY_NAME, ''), T.BZIRK),
                      COALESCE(NULLIF(RM.REGION_NAME, ''), NULLIF(T.REGIO, ''), 'Other Region'),
                      COALESCE(NULLIF(RM.REGION_CODE, ''), NULLIF(T.REGIO, '')),
                      COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
@@ -530,7 +535,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
                 END, 2
             ) AS "achievValuePct"
         FROM ACTUAL_BY_TERRITORY A
-        FULL OUTER JOIN PLAN_BY_TERRITORY P 
+        FULL OUTER JOIN PLAN_BY_TERRITORY P
             ON (A.TERR_CODE = P.TERR_CODE)
         {filter_sql}
         ORDER BY "saleValueCr" DESC
@@ -595,7 +600,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
                 END, 2
             ) AS "achievValuePct"
         FROM ACTUAL_BY_REGION A
-        FULL OUTER JOIN PLAN_BY_REGION P 
+        FULL OUTER JOIN PLAN_BY_REGION P
             ON (UPPER(TRIM(A.REGION_NAME)) = UPPER(TRIM(P.REGION_NAME)) AND UPPER(TRIM(A.P_ZONE)) = UPPER(TRIM(P.P_ZONE)))
         {filter_sql}
         ORDER BY "saleValueCr" DESC

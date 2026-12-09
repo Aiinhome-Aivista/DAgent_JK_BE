@@ -116,17 +116,43 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             zone_filter += ' AND (UPPER(TRIM(rm."region_name")) = UPPER(TRIM(?)) OR UPPER(TRIM(rm."region_code")) = UPPER(TRIM(?)) OR UPPER(TRIM(tm."REGIO")) = UPPER(TRIM(?)))'
             params.extend([r_val, r_val, r_val])
 
+    # Memory-safe shape (same filters, same numbers): the anchor date (MAX invoice_date of the qualifying
+    # rows) is found first with two cheap MAX() scans; the 16-month window is then applied INSIDE each fact
+    # branch (it used to be applied after the whole 31M-row history had been materialised) and each branch
+    # is pre-aggregated per (day, dealer, country) - the final query only sums these, so totals are identical.
+    sanitize_and_execute_hana(cursor, schema, f"""
+        SELECT MAX(d) FROM (
+            SELECT MAX(s."invoice_date") AS d
+            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+            WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" < '{boundary_date}'
+              AND {sales_where}
+            UNION ALL
+            SELECT MAX(s."invoice_date") AS d
+            FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
+            WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" >= '{boundary_date}'
+              AND {sales_where}
+        )
+    """)
+    _mx_row = cursor.fetchone()
+    if not _mx_row or not _mx_row[0]:
+        return None
+    window_start = f"ADD_MONTHS(TO_DATE('{str(_mx_row[0])[:10]}', 'YYYY-MM-DD'), -16)"
+
     sql = f"""
         WITH COMBINED_SALES AS (
             SELECT
                 s."invoice_date",
                 s."dealer_code",
                 COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') AS country,
-                COALESCE(s."ndp_value", 0) AS ndp_value
+                SUM(COALESCE(s."ndp_value", 0)) AS ndp_value
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
             WHERE s."invoice_date" IS NOT NULL
               AND s."invoice_date" < '{boundary_date}'
+              AND s."invoice_date" >= {window_start}
               AND {sales_where}
+            GROUP BY s."invoice_date", s."dealer_code", COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN')
 
             UNION ALL
 
@@ -134,11 +160,13 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
                 s."invoice_date",
                 s."dealer_code",
                 COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') AS country,
-                COALESCE(s."ndp_value", 0) AS ndp_value
+                SUM(COALESCE(s."ndp_value", 0)) AS ndp_value
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
             WHERE s."invoice_date" IS NOT NULL
               AND s."invoice_date" >= '{boundary_date}'
+              AND s."invoice_date" >= {window_start}
               AND {sales_where}
+            GROUP BY s."invoice_date", s."dealer_code", COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN')
         ),
         MAX_DT AS (
             SELECT MAX("invoice_date") AS max_dt FROM COMBINED_SALES

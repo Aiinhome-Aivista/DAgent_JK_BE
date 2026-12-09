@@ -253,21 +253,23 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
     cust_filter = get_common_customer_filter("cust")
 
     hana_sql = f"""
-    SELECT 
-        cat."CAT_DESC" AS "category", 
+    SELECT
+        cat."CAT_DESC" AS "category",
         ROUND(SUM(COALESCE(cs."NDP_VALUE", 0)) / 10000000, 2) AS "total_sales_cr"
     FROM (
-        SELECT s."DEALER_CODE", s."PLANT", s."SKU", s."INVOICE_VALUE", s."TAXABLE_VALUE", s."NDP_VALUE", s."INDICATOR_CANCEL", s."DISTRIBUTION_CHANNEL", s."SPART", s."LAND1", s."invoice_date"
+        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
         WHERE {sales_filter}
           AND s."invoice_date" < '{boundary_date}'
           {year_condition}
+        GROUP BY s."DEALER_CODE", s."SKU"
         UNION ALL
-        SELECT s."DEALER_CODE", s."PLANT", s."SKU", s."INVOICE_VALUE", s."TAXABLE_VALUE", s."NDP_VALUE", s."INDICATOR_CANCEL", s."DISTRIBUTION_CHANNEL", s."SPART", s."LAND1", s."invoice_date"
+        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
         WHERE {sales_filter}
           AND s."invoice_date" >= '{boundary_date}'
           {year_condition}
+        GROUP BY s."DEALER_CODE", s."SKU"
     ) cs
     INNER JOIN (
         SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE"
@@ -275,22 +277,22 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
         GROUP BY TRIM("MATNR")
     ) sku
         ON (TRIM(cs."SKU") = sku."MATNR")
-    INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat 
+    INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat
         ON (sku."CAT_CODE" = TRIM(cat."CAT_CODE"))
-    INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cust 
+    INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cust
         ON (LTRIM(TRIM(cs."DEALER_CODE"), '0') = LTRIM(TRIM(cust."KUNNR"), '0'))
-    LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm 
+    LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm
         ON (TRIM(cust."BZIRK") = TRIM(tm."BZIRK"))
-    LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm 
+    LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm
         ON (TRIM(tm."REGIO") = TRIM(rm."region_code"))
-    LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm 
+    LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm
         ON (zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), '')))
     WHERE {cust_filter}
-      AND cat."CAT_DESC" IS NOT NULL 
-      AND TRIM(cat."CAT_DESC") <> '' 
+      AND cat."CAT_DESC" IS NOT NULL
+      AND TRIM(cat."CAT_DESC") <> ''
       AND TRIM(cat."CAT_DESC") <> '0'
       AND cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL')
-      AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All' 
+      AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
            OR zm."NAME" = ? OR zm."P_ZONE" = ?
            OR UPPER(TRIM(zm."NAME")) = UPPER(TRIM(?)) OR UPPER(TRIM(zm."P_ZONE")) = UPPER(TRIM(?)))
       AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
@@ -320,8 +322,8 @@ def calculate_category_sales_mysql(cursor, session_id, zone=None, region=None):
             reg_val = str(region).strip()
             z_val = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else None
             sql = """
-                SELECT 
-                    cm.category_name AS category, 
+                SELECT
+                    cm.category_name AS category,
                     ROUND(SUM(sd.Invoice_Value_INR) / 10000000, 2) AS total_sales_cr
                 FROM sales_data sd
                 JOIN material_master sku ON sd.material = sku.matnr

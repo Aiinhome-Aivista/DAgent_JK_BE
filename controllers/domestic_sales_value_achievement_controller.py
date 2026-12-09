@@ -209,6 +209,25 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             FROM INPUT_PARAMS
         """
 
+    from helper.sap_connection import get_sheet_boundary
+    _bnd = get_sheet_boundary(cursor, schema)
+    # The 4 date-window edges come from DATE_PARAMS; resolve them once and inline them as constants so the
+    # SalesHistory / CurrentSales scans are date-pruned (identical values, evaluated by HANA itself).
+    sanitize_and_execute_hana(cursor, schema, f"""
+        WITH INPUT_PARAMS AS
+        (
+            SELECT '{year_month}' AS P_YEAR_MONTH, TO_DATE('{selected_date}') AS P_SELECTED_DATE FROM DUMMY
+        ),
+        DATE_PARAMS AS
+        (
+            {date_params_cte}
+        )
+        SELECT TO_VARCHAR(PREVIOUS_MONTH_START, 'YYYY-MM-DD'), TO_VARCHAR(PREVIOUS_MONTH_END, 'YYYY-MM-DD'),
+               TO_VARCHAR(CURRENT_MONTH_START, 'YYYY-MM-DD'), TO_VARCHAR(CURRENT_MTD_END, 'YYYY-MM-DD')
+        FROM DATE_PARAMS
+    """)
+    _dp = cursor.fetchone()
+    _pms, _pme, _cms, _cme = (str(x)[:10] for x in _dp)
     hana_sql = f"""
     WITH INPUT_PARAMS AS
     (
@@ -223,14 +242,6 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
         {date_params_cte}
     ),
 
-    BOUNDARY AS
-    (
-        SELECT COALESCE(MIN("invoice_date"), '9999-12-31') AS MIN_CURR_DATE
-        FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
-        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
-          AND "SPART" IN ('10', '20')
-          AND COALESCE("indicator_cancel", '') <> 'X'
-    ),
 
     SALES_DATA AS
     (
@@ -247,17 +258,15 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "indicator_cancel",
             "LAND1"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR"
-        CROSS JOIN BOUNDARY B
-        CROSS JOIN DATE_PARAMS D
         WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
           AND "SPART" IN ('10', '20')
           AND COALESCE("indicator_cancel", '') <> 'X'
           AND (
-              ("invoice_date" >= D.PREVIOUS_MONTH_START AND "invoice_date" < D.PREVIOUS_MONTH_END)
+              ("invoice_date" >= TO_DATE('{_pms}', 'YYYY-MM-DD') AND "invoice_date" < TO_DATE('{_pme}', 'YYYY-MM-DD'))
               OR
-              ("invoice_date" >= D.CURRENT_MONTH_START AND "invoice_date" < D.CURRENT_MTD_END)
+              ("invoice_date" >= TO_DATE('{_cms}', 'YYYY-MM-DD') AND "invoice_date" < TO_DATE('{_cme}', 'YYYY-MM-DD'))
           )
-          AND "invoice_date" < B.MIN_CURR_DATE
+          AND "invoice_date" < TO_DATE('{_bnd}', 'YYYY-MM-DD')
 
         UNION ALL
 
@@ -274,17 +283,15 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             cs."indicator_cancel",
             cs."LAND1"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
-        CROSS JOIN BOUNDARY B
-        CROSS JOIN DATE_PARAMS D
         WHERE (cs."distribution_channel" IN ('10', '50') OR cs."distribution_channel" IN (10, 50))
           AND cs."SPART" IN ('10', '20')
           AND COALESCE(cs."indicator_cancel", '') <> 'X'
           AND (
-              (cs."invoice_date" >= D.PREVIOUS_MONTH_START AND cs."invoice_date" < D.PREVIOUS_MONTH_END)
+              (cs."invoice_date" >= TO_DATE('{_pms}', 'YYYY-MM-DD') AND cs."invoice_date" < TO_DATE('{_pme}', 'YYYY-MM-DD'))
               OR
-              (cs."invoice_date" >= D.CURRENT_MONTH_START AND cs."invoice_date" < D.CURRENT_MTD_END)
+              (cs."invoice_date" >= TO_DATE('{_cms}', 'YYYY-MM-DD') AND cs."invoice_date" < TO_DATE('{_cme}', 'YYYY-MM-DD'))
           )
-          AND cs."invoice_date" >= B.MIN_CURR_DATE
+          AND cs."invoice_date" >= TO_DATE('{_bnd}', 'YYYY-MM-DD')
     ),
 
     VALID_SALES AS

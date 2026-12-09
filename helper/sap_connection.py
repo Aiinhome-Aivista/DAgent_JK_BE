@@ -275,25 +275,29 @@ def detect_sales_dates(cursor, schema, year=None, month=None, day=None):
 
 
 _BOUNDARY_CACHE = {}
+_BOUNDARY_TTL_SECONDS = 900  # the rolling window moves daily; never trust a boundary for long
+
 
 def get_rolling_sales_boundary(cursor, schema):
     """
-    Dynamically detects the rolling 30-day boundary date between SalesHistory and CurrentSales.
-    In SAP S/4HANA & Datasphere:
-    - CurrentSales holds the rolling operational window (e.g. current 30-45 days).
-    - SalesHistory archives all transactions prior to that window.
-    Detects MIN(invoice_date) from CurrentSales dynamically without any hardcoding.
+    Dynamically detects the rolling boundary date between SalesHistory and CurrentSales.
+    CurrentSales holds the rolling operational window; SalesHistory archives everything before it.
+    Boundary = MIN(invoice_date) of (non-cancelled, channel 10/50) CurrentSales rows.
+    Cached per schema for 15 minutes only (a stale boundary silently drops days from the
+    History/Current split).
     """
+    import time as _time
     global _BOUNDARY_CACHE
-    if schema in _BOUNDARY_CACHE:
-        return _BOUNDARY_CACHE[schema]
+    hit = _BOUNDARY_CACHE.get(schema)
+    if hit and (_time.time() - hit[1]) < _BOUNDARY_TTL_SECONDS:
+        return hit[0]
 
     boundary_date = None
     try:
         sanitize_and_execute_hana(cursor, schema, f"""
             SELECT MIN(s."invoice_date")
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
-            WHERE s."invoice_date" IS NOT NULL 
+            WHERE s."invoice_date" IS NOT NULL
               AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
               AND (s."distribution_channel" = 10 OR s."distribution_channel" = '10')
         """)
@@ -308,7 +312,7 @@ def get_rolling_sales_boundary(cursor, schema):
             sanitize_and_execute_hana(cursor, schema, f"""
                 SELECT MAX(s."invoice_date")
                 FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
-                WHERE s."invoice_date" IS NOT NULL 
+                WHERE s."invoice_date" IS NOT NULL
                   AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN ('X', 'Y', '1'))
                   AND (s."distribution_channel" = 10 OR s."distribution_channel" = '10')
             """)
@@ -319,5 +323,33 @@ def get_rolling_sales_boundary(cursor, schema):
             pass
 
     res = boundary_date or datetime.now().strftime("%Y-%m-%d")
-    _BOUNDARY_CACHE[schema] = res
+    _BOUNDARY_CACHE[schema] = (res, _time.time())
     return res
+
+
+_SHEET_BOUNDARY_CACHE = {}
+
+
+def get_sheet_boundary(cursor, schema):
+    """
+    Literal version of the BOUNDARY CTE used by the monthly report sheets:
+    MIN(invoice_date) of qualifying CurrentSales rows (exactly the CTE's filters), '9999-12-31' if none.
+    Returned as 'YYYY-MM-DD' so it can be inlined as a constant date predicate in each fact branch
+    (a constant lets HANA prune the 31M-row SalesHistory scan; a CROSS JOINed CTE value does not).
+    Cached 15 minutes (one tiny 370k-row scan instead of one per month x sheet).
+    """
+    import time as _time
+    hit = _SHEET_BOUNDARY_CACHE.get(schema)
+    if hit and (_time.time() - hit[1]) < _BOUNDARY_TTL_SECONDS:
+        return hit[0]
+    cursor.execute(f"""
+        SELECT COALESCE(MIN("invoice_date"), '9999-12-31')
+        FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"
+        WHERE ("distribution_channel" IN ('10', '50') OR "distribution_channel" IN (10, 50))
+          AND "SPART" IN ('10', '20')
+          AND COALESCE("indicator_cancel", '') <> 'X'
+    """)
+    row = cursor.fetchone()
+    val = str(row[0])[:10] if row and row[0] else "9999-12-31"
+    _SHEET_BOUNDARY_CACHE[schema] = (val, _time.time())
+    return val

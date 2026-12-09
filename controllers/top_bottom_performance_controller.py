@@ -85,121 +85,123 @@ def _fetchall_dict(cursor):
         return []
 
 
+_MAX_DT_CACHE = {}
+
+
+def _get_anchor_date(cursor, schema):
+    """
+    Latest invoice date of qualifying sales (standard business filters) in CurrentSales.
+    One small scan of the 370k-row view, cached 5 minutes (it used to be re-scanned for every one of the
+    dimension x days slices).
+    """
+    import time as _t
+    from helper.sales_filter_helper import get_common_sales_where_clause, prime_cancel_columns, SALES_CURRENT_VIEW
+    hit = _MAX_DT_CACHE.get(schema)
+    if hit and (_t.time() - hit[1]) < 300:
+        return hit[0]
+    prime_cancel_columns(cursor, schema)
+    cursor.execute(
+        f'SELECT TO_VARCHAR(MAX(s."invoice_date"), \'YYYY-MM-DD\') FROM "{schema}"."{SALES_CURRENT_VIEW}" s '
+        f'WHERE s."invoice_date" IS NOT NULL AND {get_common_sales_where_clause("s", include_land1=True)}'
+    )
+    row = cursor.fetchone()
+    val = str(row[0])[:10] if row and row[0] else None
+    if val:
+        _MAX_DT_CACHE[schema] = (val, _t.time())
+    return val
+
+
 def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     """
     Executes aggregation on SAP HANA views for a specific dimension & days window.
     Returns (top_10, bottom_10) tuples with {entity_name, sales_value, rank}.
+
+    Memory-safe shape: the window's fact rows (filters + cancelled-invoice NOT EXISTS applied inside the
+    scan) are aggregated to (dealer, SKU) first; only that small result is joined to the deduplicated
+    active-customer / SKU / category / territory / region dimensions on single-equality keys.
+    Business rules are unchanged from the original query: standard common sales filter, active customers
+    (INNER, KLABC <> 'X'); tyre filter + Tyre_Quantity<>0 ONLY for the Materials dimension.
     """
-    sales_view = "ZPVF_SD_CurrentSales_01_TR"
-    cust_view = "ZIVF_CustomerMaster_01_MD"
+    from datetime import datetime, timedelta
+    from helper.sales_filter_helper import (
+        build_sales_source, prime_cancel_columns, active_dealer_cond, customer_dim_sql, sku_dim_sql,
+        get_tyre_sku_filter, CUSTOMER_VIEW
+    )
+
     terr_view = "ZIVF_TerritoryMaster_01_TR"
     reg_view = "ZIVF_RegionMaster_MD_01"
-    sku_view = "ZIVR_SKUMaster_01_TR"
+    cat_view = "ZIVF_CategoryMaster_01_TR"
 
     day_offset = max(1, days) - 1
-
-    joins = ""
-    extra_filter = ""
-    group_by = ""
-    select_expr = ""
-
-    if dimension == "Customers":
-        entity_expr = f'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), TRIM(TO_VARCHAR(s."dealer_code")))'
-        joins = f"""
-            JOIN "{schema}"."{cust_view}" cm ON (
-                s."dealer_code" = cm."KUNNR"
-                OR LPAD(TRIM(TO_VARCHAR(s."dealer_code")), 10, '0') = cm."KUNNR"
-                OR LTRIM(TO_VARCHAR(s."dealer_code"), '0') = LTRIM(cm."KUNNR", '0')
-            )
-        """
-        extra_filter = 'AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\')'
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    elif dimension == "Dealers":
-        entity_expr = f'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), TRIM(TO_VARCHAR(s."dealer_code")))'
-        joins = f"""
-            JOIN "{schema}"."{cust_view}" cm ON (
-                s."dealer_code" = cm."KUNNR"
-                OR LPAD(TRIM(TO_VARCHAR(s."dealer_code")), 10, '0') = cm."KUNNR"
-                OR LTRIM(TO_VARCHAR(s."dealer_code"), '0') = LTRIM(cm."KUNNR", '0')
-            )
-        """
-        extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\') AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\')'
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    elif dimension == "Territories":
-        entity_expr = 'tm."NAME"'
-        joins = f"""
-            JOIN "{schema}"."{cust_view}" cm ON TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM TO_VARCHAR(s."dealer_code"))
-            JOIN "{schema}"."{terr_view}" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
-        """
-        extra_filter = 'AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\') AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> \'\''
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    elif dimension == "Regions":
-        entity_expr = 'rm."region_name"'
-        joins = f"""
-            JOIN "{schema}"."{cust_view}" cm ON TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM TO_VARCHAR(s."dealer_code"))
-            JOIN "{schema}"."{terr_view}" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
-            JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
-        """
-        extra_filter = 'AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\') AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
-        cat_view = "ZIVF_CategoryMaster_01_TR"
-        entity_expr = 'TRIM(cat."CAT_DESC")'
-        joins = f"""
-            JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
-            JOIN "{schema}"."{cust_view}" cm ON (
-                s."dealer_code" = cm."KUNNR"
-                OR LPAD(TRIM(TO_VARCHAR(s."dealer_code")), 10, '0') = cm."KUNNR"
-                OR LTRIM(TO_VARCHAR(s."dealer_code"), '0') = LTRIM(cm."KUNNR", '0')
-            )
-        """
-        extra_filter = f'AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\') AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')'
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    elif dimension == "Materials":
-        entity_expr = f'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), TRIM(s."SKU"))'
-        joins = f"""
-            JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            JOIN "{schema}"."{cust_view}" cm ON (
-                s."dealer_code" = cm."KUNNR"
-                OR LPAD(TRIM(TO_VARCHAR(s."dealer_code")), 10, '0') = cm."KUNNR"
-                OR LTRIM(TO_VARCHAR(s."dealer_code"), '0') = LTRIM(cm."KUNNR", '0')
-            )
-        """
-        extra_filter = 'AND (cm."KLABC" IS NULL OR cm."KLABC" <> \'X\')'
-        select_expr = f'{entity_expr} AS entity_name'
-        group_by = entity_expr
-    else:
+    if dimension not in ("Customers", "Dealers", "Territories", "Regions", "Category", "Categories", "Tyres",
+                         "Tyre Types", "Materials"):
         return [], []
 
-    from helper.sales_filter_helper import get_common_sales_where_clause, get_common_customer_filter
-    if extra_filter and "KLABC" in extra_filter:
-        extra_filter = f'AND {get_common_customer_filter("cm")}'
+    max_dt = _get_anchor_date(cursor, schema)
+    if not max_dt:
+        return [], []
+    d_to = max_dt
+    d_from = (datetime.strptime(max_dt, "%Y-%m-%d") - timedelta(days=day_offset)).strftime("%Y-%m-%d")
+    prime_cancel_columns(cursor, schema)
+
+    # Fact rows of the window (CurrentSales only, as before). Materials counts only lines with tyre quantity.
+    extra_where = active_dealer_cond(schema, "s")
     if dimension == "Materials":
-        extra_filter += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0 AND COALESCE(TRIM(sk."CAT_CODE"), \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
+        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0'
+    src = build_sales_source(
+        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value"],
+        boundary=d_from, alias="s", extra_where=extra_where
+    )
+    agg = f"""
+        SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
+               TRIM(x."SKU") AS SKU_T, SUM(COALESCE(x."ndp_value", 0)) AS V
+        FROM ({src}) x
+        GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU")
+    """
+
+    cust_cols = ("NAME1", "BNAME", "KTOKD", "CH_TYPE", "BZIRK")
+    cust = f'INNER JOIN ({customer_dim_sql(schema, extra_columns=cust_cols)}) cm ON cm.KUNNR_N = a.DLR'
+    sku_cols = ("MAKTX", "PROD_TITLE") if dimension == "Materials" else ()
+    # Original rule: the tyre exclusion applies to the Materials dimension only.
+    tyre = 'COALESCE(sk."CAT_CODE", \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
+
+    cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
+    if dimension == "Customers":
+        entity_expr, joins, extra_filter = cust_name, cust, ""
+    elif dimension == "Dealers":
+        entity_expr, joins = cust_name, cust
+        extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\')'
+    elif dimension == "Territories":
+        entity_expr = 'tm."NAME"'
+        joins = f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")'
+        extra_filter = 'AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> \'\''
+    elif dimension == "Regions":
+        entity_expr = 'rm."region_name"'
+        joins = (f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
+                 f'JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
+        extra_filter = 'AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
+    elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
+        entity_expr = 'TRIM(cat."CAT_DESC")'
+        joins = (f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=())}) sk ON sk.MATNR_T = a.SKU_T\n'
+                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'FROM "{schema}"."{cat_view}" GROUP BY TRIM("CAT_CODE")) cat ON sk."CAT_CODE" = cat."CAT_CODE"')
+        extra_filter = ('AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' '
+                        'AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
+    else:  # Materials
+        entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
+        joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
+        extra_filter = f'AND {tyre}'
 
     sql = f"""
-        SELECT 
-            {select_expr},
-            ROUND(SUM(COALESCE(s."ndp_value", 0)), 2) AS sales_value
-        FROM "{schema}"."{sales_view}" s
+        SELECT
+            {entity_expr} AS entity_name,
+            ROUND(SUM(a.V), 2) AS sales_value
+        FROM ({agg}) a
         {joins}
-        CROSS JOIN (
-            SELECT MAX(s_max."invoice_date") AS max_dt 
-            FROM "{schema}"."{sales_view}" s_max
-            WHERE s_max."invoice_date" IS NOT NULL
-              AND {get_common_sales_where_clause("s_max", include_land1=True)}
-        ) md
-        WHERE s."invoice_date" BETWEEN ADD_DAYS(md.max_dt, -{day_offset}) AND md.max_dt
-          AND {get_common_sales_where_clause("s", include_land1=True)}
+        WHERE 1 = 1
           {extra_filter}
-        GROUP BY {group_by}
-        HAVING SUM(COALESCE(s."ndp_value", 0)) > 0
+        GROUP BY {entity_expr}
+        HAVING SUM(a.V) > 0
         ORDER BY 2 DESC
     """
 
@@ -218,7 +220,7 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         clean_rows.append({"name": name, "sales_value": round(val, 2)})
 
     top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
-    
+
     # Bottom 10: lowest positive sales ascending (rank 1 = lowest)
     bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
     bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]

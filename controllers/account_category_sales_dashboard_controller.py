@@ -68,8 +68,8 @@ def ensure_account_category_sales_table(conn):
                 pass
         # Purge any empty or placeholder records
         cur.execute("""
-            DELETE FROM `dashboard_account_category_sales` 
-            WHERE category_title = '' OR category_title IS NULL 
+            DELETE FROM `dashboard_account_category_sales`
+            WHERE category_title = '' OR category_title IS NULL
                OR LOWER(TRIM(category_title)) IN ('account category', 'unknown', '0', 'null', 'none')
         """)
         conn.commit()
@@ -251,28 +251,30 @@ def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None
     WITH master_cats AS (
         SELECT DISTINCT UPPER(TRIM("CH_TYPE")) AS title
         FROM "{schema}"."ZIVF_CustomerMaster_01_MD"
-        WHERE "CH_TYPE" IS NOT NULL 
+        WHERE "CH_TYPE" IS NOT NULL
           AND TRIM("CH_TYPE") <> ''
           AND {get_common_customer_filter("")}
     ),
     filtered_data AS (
-        SELECT 
+        SELECT
             UPPER(TRIM(cm.CH_TYPE)) AS title,
             COALESCE(cs.NDP_VALUE, 0) AS invoice_value
         FROM (
-            SELECT s."DEALER_CODE", s."NDP_VALUE", s."PLANT", s."INDICATOR_CANCEL", s."DISTRIBUTION_CHANNEL", s."SPART", s."LAND1", s."invoice_date", s."invoice_number"
+            SELECT s."DEALER_CODE", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
             WHERE {hist_filter}
               AND s."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
               {end_year_cond}
               AND s."invoice_date" < '{boundary_date}'
+            GROUP BY s."DEALER_CODE"
             UNION ALL
-            SELECT cs_raw."DEALER_CODE", cs_raw."NDP_VALUE", cs_raw."PLANT", cs_raw."INDICATOR_CANCEL", cs_raw."DISTRIBUTION_CHANNEL", cs_raw."SPART", cs_raw."LAND1", cs_raw."invoice_date", cs_raw."invoice_number"
+            SELECT cs_raw."DEALER_CODE", SUM(COALESCE(cs_raw."NDP_VALUE", 0)) AS "NDP_VALUE"
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs_raw
             WHERE {curr_filter}
               AND cs_raw."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
               {end_year_cond_cs}
               AND cs_raw."invoice_date" >= '{boundary_date}'
+            GROUP BY cs_raw."DEALER_CODE"
         ) cs
         INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm ON (
             LTRIM(TRIM(TO_VARCHAR(cs.DEALER_CODE)), '0') = LTRIM(TRIM(TO_VARCHAR(cm.KUNNR)), '0')
@@ -280,10 +282,10 @@ def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None
         LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(cm.BZIRK) = TRIM(tm.BZIRK))
         LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(tm.REGIO) = TRIM(rm.region_code))
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON (zm.P_ZONE = COALESCE(NULLIF(TRIM(rm.zone_code), ''), NULLIF(TRIM(tm.P_ZONE), '')))
-        WHERE cm.CH_TYPE IS NOT NULL 
+        WHERE cm.CH_TYPE IS NOT NULL
           AND TRIM(cm.CH_TYPE) <> ''
           AND {cust_filter}
-          AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All' 
+          AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
                OR zm.NAME = ? OR zm.P_ZONE = ?
                OR UPPER(TRIM(zm.NAME)) = UPPER(TRIM(?)) OR UPPER(TRIM(zm.P_ZONE)) = UPPER(TRIM(?)))
           AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
@@ -292,14 +294,14 @@ def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None
                OR tm."REGIO" = ? OR UPPER(TRIM(tm."REGIO")) = UPPER(TRIM(?)))
     ),
     cat_sales AS (
-        SELECT 
+        SELECT
             title,
             ROUND(SUM(invoice_value) / 10000000, 2) AS "valCr"
         FROM filtered_data
         GROUP BY title
         HAVING SUM(invoice_value) > 0
     )
-    SELECT 
+    SELECT
         m.title AS "title",
         s."valCr" AS "valCr",
         '₹' || TO_VARCHAR(s."valCr") || ' Cr' AS "value"
@@ -327,8 +329,8 @@ def calculate_account_category_sales_mysql(cursor, session_id, zone=None, region
             reg_val = str(region).strip()
             z_val = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else None
             sql = """
-                SELECT 
-                    CASE 
+                SELECT
+                    CASE
                         WHEN cm.BRAND_SHOP = 'Y' THEN 'Brand Shops'
                         ELSE COALESCE(ag.account_group_name, 'Other')
                     END AS title,
