@@ -3664,6 +3664,25 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     flags=re.IGNORECASE
                                 )
 
+                                # Auto-heal escaped single quotes (\'Unknown\') from LLM output
+                                run_query = run_query.replace("\\'", "'")
+
+                                # Auto-heal UNION ALL with ORDER BY ... LIMIT (HANA requires parentheses around each SELECT)
+                                if re.search(r'ORDER\s+BY\b.*?\bLIMIT\s+\d+\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE | re.DOTALL):
+                                    parts = re.split(r'\bUNION\s+ALL\b', run_query, flags=re.IGNORECASE)
+                                    if len(parts) > 1:
+                                        wrapped = []
+                                        for idx, part in enumerate(parts):
+                                            p = part.strip()
+                                            if idx == 0 and re.match(r'^WITH\b', p, flags=re.IGNORECASE):
+                                                m_cte = re.search(r'\)\s*(SELECT\b.*)$', p, flags=re.IGNORECASE | re.DOTALL)
+                                                if m_cte:
+                                                    prefix = p[:m_cte.start(1)]
+                                                    wrapped.append(f"{prefix}({m_cte.group(1).strip()})")
+                                                    continue
+                                            wrapped.append(f"({p})")
+                                        run_query = "\nUNION ALL\n".join(wrapped)
+
                                 # Auto-heal cm.KTOKD = 'Dealer' to case-insensitive match
                                 run_query = re.sub(
                                     r'(?:cm\.)?\"?KTOKD\"?\s*=\s*\'([^\']+)\'',
