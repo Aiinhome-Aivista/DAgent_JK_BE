@@ -3644,6 +3644,26 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     flags=re.IGNORECASE
                                 )
 
+                                # Auto-heal Territory & Region joins missing TRIM/LTRIM (prevents NULL region_name/zone_name)
+                                run_query = re.sub(
+                                    r'(?<!TRIM\()([a-zA-Z0-9_]+\.\"?(?:BZIRK|TERR_CODE)\"?)\s*=\s*([a-zA-Z0-9_]+\.\"?(?:BZIRK|TERR_CODE)\"?)',
+                                    r'TRIM(\1) = TRIM(\2)',
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+                                run_query = re.sub(
+                                    r'(?<!TRIM\()([a-zA-Z0-9_]+\.\"?(?:REGIO|region_code)\"?)\s*=\s*([a-zA-Z0-9_]+\.\"?(?:REGIO|region_code)\"?)',
+                                    r"LTRIM(TRIM(\1), '0') = LTRIM(TRIM(\2), '0')",
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+                                run_query = re.sub(
+                                    r'(?<!TRIM\()([a-zA-Z0-9_]+\.\"?(?:P_ZONE|zone_code)\"?)\s*=\s*([a-zA-Z0-9_]+\.\"?(?:P_ZONE|zone_code)\"?)',
+                                    r'TRIM(\1) = TRIM(\2)',
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+
                                 # Auto-heal cm.KTOKD = 'Dealer' to case-insensitive match
                                 run_query = re.sub(
                                     r'(?:cm\.)?\"?KTOKD\"?\s*=\s*\'([^\']+)\'',
