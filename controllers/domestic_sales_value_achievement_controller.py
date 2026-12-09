@@ -311,9 +311,9 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             )
             AND COALESCE(cm."KLABC", '') <> 'X'
             AND (
-                (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(cm."COUNC", ''), 'IN') IN ('IN', 'NP', 'BT'))
+                (S."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(S."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT'))
                 OR
-                (S."distribution_channel" IN ('50', 50) AND cm."COUNC" IN ('NP', 'BT'))
+                (S."distribution_channel" IN ('50', 50) AND S."LAND1" IN ('NP', 'BT'))
             )
     ),
 
