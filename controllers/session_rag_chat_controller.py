@@ -1553,6 +1553,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      5. TIME PERIOD FILTERING:
         - Specific Month (e.g. July 2026): in actual_sales join "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_" and filter da."REP_MONTH" = '202607'. In target_plans filter tgt.YMONTH = '202607'.
 - NEVER put GROUP BY inside the individual SalesHistory and CurrentSales branches of a UNION ALL (that splits overlapping months like 202611 into two rows). ALWAYS UNION ALL the raw fact rows first, then apply JOINs and GROUP BY once on the outer `fact`!
+- NEVER alias customer/dealer name (`cm.NAME1`, `cm.BNAME`) as `region_name`, `zone_name`, or `territory_name`! Region MUST come from `rm."region_name"`, Zone from `zm."NAME"`, and Territory from `tm."NAME"`.
+- Whenever a `UNION ALL` subquery is aliased `AS fact` and joined to `ZIVF_CustomerMaster_01_MD cm` on `fact."dealer_code"`, ALWAYS include `"dealer_code"` in the `SELECT` list of BOTH `UNION ALL` branches!
         - Custom Date Range (e.g. 2026-10-31 to 2026-11-28): in actual_sales filter fact."invoice_date" BETWEEN '2026-10-31' AND '2026-11-28'. If target or month comparison is also requested for that date range, derive the corresponding REP_MONTH(s) from ZITR_DayAttribute_01_TR where "Date_" BETWEEN '2026-10-31' AND '2026-11-28'.
         - Full Year (e.g. 2025): in actual_sales filter `"invoice_date" IN (SELECT da."Date_" FROM "SAP_S4"."ZITR_DayAttribute_01_TR" da WHERE da."FIN_YEAR" = '2025')`. In target_plans filter `LEFT(tgt.YMONTH, 4) = '2025'` (or FY months `'202504'` to `'202603'`).
         - Current Month: in actual_sales query ZPVF_SD_CurrentSales_01_TR. In target_plans filter current month YMONTH.
@@ -3704,6 +3706,29 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
                                 # Auto-heal accidental trailing comma before FROM
                                 run_query = re.sub(r',\s*\bFROM\b', '\nFROM', run_query, flags=re.IGNORECASE)
+
+                                # Auto-heal missing "dealer_code" in UNION ALL fact subquery when outer query joins on fact."dealer_code"
+                                if re.search(r'\bfact\."dealer_code"', run_query, flags=re.IGNORECASE):
+                                    def _inject_dealer_code_in_fact_union(m):
+                                        subq = m.group(1)
+                                        # Split into branches around UNION ALL and ensure each SELECT has "dealer_code"
+                                        branches = re.split(r'(\bUNION\s+ALL\b)', subq, flags=re.IGNORECASE)
+                                        fixed_branches = []
+                                        for br in branches:
+                                            if re.match(r'^\s*UNION\s+ALL\s*$', br, flags=re.IGNORECASE):
+                                                fixed_branches.append(br)
+                                            elif re.search(r'\bSELECT\b', br, flags=re.IGNORECASE) and not re.search(r'"dealer_code"', br, flags=re.IGNORECASE):
+                                                br = re.sub(r'\b(SELECT\s+(?:DISTINCT\s+)?)', r'\1"dealer_code", ', br, count=1, flags=re.IGNORECASE)
+                                                fixed_branches.append(br)
+                                            else:
+                                                fixed_branches.append(br)
+                                        return '(' + ''.join(fixed_branches) + m.group(2)
+                                    run_query = re.sub(
+                                        r'\((\s*SELECT\b[\s\S]*?\bUNION\s+ALL\b[\s\S]*?)(\)\s*(?:AS\s+)?fact\b)',
+                                        _inject_dealer_code_in_fact_union,
+                                        run_query,
+                                        flags=re.IGNORECASE
+                                    )
 
                                 # Auto-heal UNION ALL with ORDER BY ... LIMIT (HANA requires parentheses around each SELECT)
                                 if re.search(r'ORDER\s+BY\b.*?\bLIMIT\s+\d+\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE | re.DOTALL):
