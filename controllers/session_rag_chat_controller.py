@@ -1729,6 +1729,11 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      WHERE rn <= 2
      ORDER BY month DESC, rn ASC
 
+   - Specific Entity Filtering (Strict Alignment):
+     When the user asks about or compares specific zones, regions, territories, or categories (e.g., "West vs East Zone", "Jaipur region"), ALWAYS apply a WHERE filter for those exact entities in the SQL query so the returned rows, table, charts, and text summary all match. Never return all zones/regions when only specific ones were requested.
+   - Zone-wise Quantity Focus:
+     For zone-wise comparisons or rankings, prioritize Tyre Quantity ("Tyre_Quantity" / actual_sales_qty) as the primary metric and ORDER BY column instead of sales value/amount.
+
 5. OUTPUT FORMAT:
    Return valid JSON only:
    {
