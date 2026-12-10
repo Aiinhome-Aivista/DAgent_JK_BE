@@ -3646,10 +3646,10 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     flags=re.IGNORECASE
                                 )
 
-                                # Auto-heal CTE joins missing LTRIM: ad.dealer_code = rs.dealer_code -> LTRIM(...) = LTRIM(...)
+                                # Auto-heal CTE joins missing LTRIM: ad.dealer_code = rs.dealer_code or dd."dealer_code" = l30."dealer_code"
                                 run_query = re.sub(
-                                    r'([a-zA-Z0-9_]+)\.(?:dealer_code|customer_code|kunnr)\s*=\s*([a-zA-Z0-9_]+)\.(?:dealer_code|customer_code|kunnr)',
-                                    r"(LTRIM(\1.dealer_code, '0') = LTRIM(\2.dealer_code, '0'))",
+                                    r'([a-zA-Z0-9_]+)\.\"?(?:dealer_code|customer_code|kunnr)\"?\s*=\s*([a-zA-Z0-9_]+)\.\"?(?:dealer_code|customer_code|kunnr)\"?',
+                                    r'(LTRIM(\1."dealer_code", \'0\') = LTRIM(\2."dealer_code", \'0\'))',
                                     run_query,
                                     flags=re.IGNORECASE
                                 )
