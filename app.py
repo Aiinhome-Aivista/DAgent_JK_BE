@@ -1269,15 +1269,27 @@ def session_chat():
             traceback.print_exc()
             q.put({"type": "error", "message": str(e), "statusCode": 500})
 
-    threading.Thread(target=worker, daemon=True).start()
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
 
     def generate():
+        import time as _t
+        start_ts = _t.time()
+        max_wait_sec = 360
         while True:
             try:
-                item = q.get(timeout=180)
+                item = q.get(timeout=25)
                 yield format_sse(item)
                 if item.get("type") in ("done", "error"):
                     break
+            except queue.Empty:
+                if not t.is_alive() and q.empty():
+                    yield format_sse({"type": "error", "message": "Query processing timed out"})
+                    break
+                if (_t.time() - start_ts) >= max_wait_sec:
+                    yield format_sse({"type": "error", "message": "Query processing timed out"})
+                    break
+                yield ": keepalive\n\n"
             except Exception:
                 yield format_sse({"type": "error", "message": "Query processing timed out"})
                 break

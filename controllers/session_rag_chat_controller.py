@@ -510,7 +510,7 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
    - Invoice Value = SUM(fact."invoice_value")
    - Volume = SUM(fact."volume")
    - Tyre Quantity = SUM(fact."Tyre_Quantity")
-   - General Sales Rule: When the user asks for general "Sales" or "Total Sales" (and NOT specifically only NDP), return ALL 4 metrics together: SUM(fact."ndp_value") AS total_sales_value, SUM(fact."Tyre_Quantity") AS total_tyre_quantity, SUM(fact."invoice_value") AS total_invoice_value, SUM(fact."volume") AS total_volume.
+   - Sales Value / General Sales Rule (STRICT): Sales Value / Revenue / Turnover / general "Sales" MUST ALWAYS use SUM(fact."ndp_value") AS total_sales_value (and do NOT include invoice_value or fall back to invoice_value). ONLY return SUM(fact."invoice_value") AS total_invoice_value when the user explicitly asks for "invoice value" or "gross value" (e.g., "What is the invoice value of 2026?").
    - NDP Rule: When the user specifically asks for "NDP" or "NDP value", return SUM(fact."ndp_value") AS total_ndp_value (and note NDP stands for Net Dealer Price, NOT Net Direct Profit).
    - Net Sales = SUM(fact."ndp_value") - SUM(COALESCE(fact."total_discount", 0))
    - Average Realization = SUM(fact."ndp_value") / NULLIF(SUM(fact."Tyre_Quantity"), 0)
@@ -1476,7 +1476,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" only holds the latest rolling ~30 days (from its dynamic `MIN("invoice_date")`), while older invoices live in "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
      * For older/closed periods strictly before `MIN("invoice_date")` of CurrentSales: query "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
      * For any current/recent period, full year, or month/range that overlaps or may straddle the rolling boundary: ALWAYS combine BOTH tables via `UNION ALL` using the dynamic boundary subquery `(SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")` (`SalesHistory` `< boundary` `UNION ALL` `CurrentSales` `>= boundary`). Only query `CurrentSales` alone when asking for today/yesterday/latest few days.
-   - When the user asks for total/overall sales metrics (without asking solely for NDP), aggregate all 4 core sales metrics directly: SELECT SUM(fact."ndp_value") AS total_sales_value, SUM(fact."Tyre_Quantity") AS total_tyre_quantity, SUM(fact."invoice_value") AS total_invoice_value, SUM(fact."volume") AS total_volume. When asked specifically for NDP / NDP value, return SUM(fact."ndp_value") AS total_ndp_value. NEVER write "GROUP BY ()"!
+   - STRICT SALES VALUE RULE: When the user asks for sales, total sales, sales value, or revenue, ALWAYS use SUM(fact."ndp_value") AS total_sales_value (NEVER include invoice_value and NEVER fall back to invoice_value unless the user explicitly asks for "invoice value" / "gross value"). When asked specifically for NDP / NDP value, return SUM(fact."ndp_value") AS total_ndp_value. NEVER write "GROUP BY ()"!
    - CRITICAL CASE-INSENSITIVE TEXT FILTERING:
      ALWAYS use case-insensitive matching with UPPER and LIKE or TRIM: e.g. UPPER(TRIM(rm."region_name")) LIKE UPPER('%Jaipur%')
    - DISTRIBUTION CHANNEL MAPPING:
@@ -1502,8 +1502,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * Tyre Type: sk.TYRE_TYPE (TRUCK, LCV, CAR, 3W, SCV, FARM, OTR)
 
     - MEASURES & MONETARY METRICS (fact table columns):
-      * "Sales" / "Revenue" / "Turnover": SUM(fact."ndp_value") AS total_sales_value (for a specific sales value question like "What is the sales value for November 2025?", return ONLY total_sales_value; for broad/overall sales questions, return total_sales_value, total_tyre_quantity, total_invoice_value, total_volume)
-      * "Invoice Value" / "Gross Value": SUM(fact."invoice_value") AS total_invoice_value
+      * "Sales" / "Sales Value" / "Revenue" / "Turnover": STRICTLY SUM(fact."ndp_value") AS total_sales_value ONLY. NEVER include invoice_value and NEVER fall back to invoice_value.
+      * "Invoice Value" / "Gross Value": SUM(fact."invoice_value") AS total_invoice_value (ONLY use when user explicitly asks for "invoice value" or "gross value", e.g., "What is the invoice value of 2026?").
       * "NDP" / "NDP Value" / "Net Dealer Price": SUM(fact."ndp_value") AS total_ndp_value (when asked specifically for NDP, return only NDP value; NDP = Net Dealer Price)
       * "Taxable Value" / "Taxable Sales": SUM(fact."taxable_value")
       * "Discount" / "Total Discount": SUM(fact."total_discount")
@@ -1733,6 +1733,11 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      When the user asks about or compares specific zones, regions, territories, or categories (e.g., "West vs East Zone", "Jaipur region"), ALWAYS apply a WHERE filter for those exact entities in the SQL query so the returned rows, table, charts, and text summary all match. Never return all zones/regions when only specific ones were requested.
    - Zone-wise Quantity Focus:
      For zone-wise comparisons or rankings, prioritize Tyre Quantity ("Tyre_Quantity" / actual_sales_qty) as the primary metric and ORDER BY column instead of sales value/amount.
+   - MINIMAL JOINS & COLUMNS ONLY (CRITICAL FOR PERFORMANCE):
+     Always keep mandatory sales filters (indicator_cancel <> 'X', distribution_channel IN ('10', '50'), SPART IN ('10', '20'), LAND1 filter, CustomerMaster KLABC <> 'X', and rolling SalesHistory/CurrentSales boundary), EXCEPT do NOT add unrequested master joins or extra SELECT/GROUP BY columns!
+     * Only join ZIVR_SKUMaster_01_TR / ZIVF_CategoryMaster_01_TR (and select BRAND, CONSTUCTION, TYRE_TYPE, CAT_DESC, MAKTX) if the question asks for product, SKU, brand, category, construction, tyre type, or 2/3W vs 4W.
+     * Only join ZIVF_TerritoryMaster_01_TR / ZIVF_RegionMaster_MD_01 / ZIVF_ZoneMaster_01_TR when the question asks for territory, region, or zone.
+     * Only select COUNT(DISTINCT invoice_number) or volume if explicitly asked. Keeping queries lean prevents HANA timeouts and memory errors.
 
 5. OUTPUT FORMAT:
    Return valid JSON only:
@@ -2243,7 +2248,7 @@ def _build_business_map(table_cols, workspace_id):
         "dealer": "NAME1", "customer": "NAME1", "dealer name": "NAME1", "customer name": "NAME1",
         "dealer code": "dealer_code", "customer code": "KUNNR",
         "month": "YMONTH", "year": "CAL_YEAR", "quarter": "QTR",
-        "sales": "invoice_value", "revenue": "invoice_value", "volume": "volume", "quantity": "Tyre_Quantity", "tyre quantity": "Tyre_Quantity", "tyre qty": "Tyre_Quantity",
+        "sales": "ndp_value", "sales value": "ndp_value", "revenue": "ndp_value", "invoice value": "invoice_value", "gross value": "invoice_value", "volume": "volume", "quantity": "Tyre_Quantity", "tyre quantity": "Tyre_Quantity", "tyre qty": "Tyre_Quantity",
         "ndp": "ndp_value", "ndp value": "ndp_value", "taxable": "taxable_value", "taxable value": "taxable_value",
         "discount": "total_discount", "total discount": "total_discount", "gst": "gst",
         "plan value": "PLAN_VALUE", "target value": "PLAN_VALUE", "target revenue": "PLAN_VALUE", "plan revenue": "PLAN_VALUE",
@@ -3869,6 +3874,13 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     if not re.search(r'CONSTUCTION\s+AS\s+construction\b', run_query, re.I):
                                         run_query = re.sub(r'\b([at])\."?construction"?\b', r'\1.CONSTUCTION', run_query, flags=re.I)
                                     run_query = re.sub(r'\bSELECT\s+"?invoice_date"?\s+(FROM\s+(?:"?SAP_S4"?\.)?"?ZITR_DayAttribute_01_TR"?)', r'SELECT "Date_" AS "invoice_date" \1', run_query, flags=re.I)
+                                    # Auto-heal division by zero on denominator expressions like / t.target_sales_value or / COALESCE(...)
+                                    run_query = re.sub(
+                                        r'/\s*(?!NULLIF\s*\()(COALESCE\s*\([^()]*(?:\([^()]*\)[^()]*)*\)|[a-zA-Z_][a-zA-Z0-9_]*\.(?:"[a-zA-Z0-9_]+"|[a-zA-Z_][a-zA-Z0-9_]*))',
+                                        r'/ NULLIF(\1, 0)',
+                                        run_query,
+                                        flags=re.I
+                                    )
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
                                     run_query = re.sub(r'\b(?:INNER\s+LEFT|LEFT\s+INNER)\s+JOIN\b', 'LEFT JOIN', run_query, flags=re.I)
                                     run_query = re.sub(r'(UPPER\s*\(\s*TRIM\s*\(\s*zm\.(?:"NAME"|NAME)\s*\)\s*\)\s*)=\s*\'(WEST|EAST|NORTH|CENTRAL|SOUTH)\'', r"\1LIKE '%\2%'", run_query, flags=re.I)
