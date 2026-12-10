@@ -581,15 +581,15 @@ def _sales_by_zone_hana_chunked(cursor, schema):
     from datetime import date, timedelta
     from helper.sap_connection import get_rolling_sales_boundary
     from helper.sales_filter_helper import (
-        prime_cancel_columns, build_sales_source, active_dealer_cond, list_rep_months,
+        prime_cancel_columns, build_sales_source, active_dealer_cond, list_fin_years,
         customer_dim_sql, sku_dim_sql, get_tyre_sku_filter, run_chunked, CALENDAR_VIEW
     )
 
     prime_cancel_columns(cursor, schema)
     boundary = get_rolling_sales_boundary(cursor, schema)
     win_to = (date.today() + timedelta(days=2)).isoformat()
-    months = list_rep_months(cursor, schema, "2024-01-01", win_to)
-    print(f"[Bulk Sync Sales by Zone] chunked: {len(months)} reporting months (boundary {boundary})", flush=True)
+    fys = list_fin_years(cursor, schema, "2024-01-01", win_to)
+    print(f"[Bulk Sync Sales by Zone] year-wise chunked: {len(fys)} financial years (boundary {boundary})", flush=True)
 
     cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
@@ -599,22 +599,19 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                             ELSE 'Others' END"""
 
     def _chunk(ch):
-        rm, d_from, d_to, _fy = ch
-        if not rm.isdigit() or len(rm) != 6:
-            return []
-        yr, mo = int(rm[:4]), int(rm[4:6])
-        in_month = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
-                    f'WHERE "REP_MONTH" = \'{rm}\') AND ' + active_dealer_cond(schema, "s"))
+        fy, d_from, d_to = ch
+        in_fy = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
+                 f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
-            schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "Tyre_Quantity"],
-            boundary=boundary, alias="s", extra_where=in_month
+            schema, d_from, d_to, ["dealer_code", "SKU", "invoice_date", "ndp_value", "Tyre_Quantity"],
+            boundary=boundary, alias="s", extra_where=in_fy
         )
         sql = f"""
             SELECT
                 zm."P_ZONE" AS ZONE_CODE,
                 COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE") AS ZONE_NAME,
-                {yr} AS SALES_YEAR,
-                {mo} AS MONTH_NO,
+                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER) AS SALES_YEAR,
+                CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER) AS MONTH_NO,
                 COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
                 COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), 'UNKNOWN') AS TYRE_DESC,
@@ -622,10 +619,12 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                 ROUND(SUM(a.Q), 2) AS TOTAL_QUANTITY
             FROM (
                 SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(x."SKU") AS SKU_T,
+                       x."invoice_date" AS DT,
                        SUM(COALESCE(x."ndp_value", 0)) AS V, SUM(COALESCE(x."Tyre_Quantity", 0)) AS Q
                 FROM ({src}) x
-                GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(x."SKU")
+                GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(x."SKU"), x."invoice_date"
             ) a
+            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da."FIN_YEAR" = '{fy}'
             INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK",))}) cmd ON cmd.KUNNR_N = a.DLR
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
             LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
@@ -637,6 +636,8 @@ def _sales_by_zone_hana_chunked(cursor, schema):
             GROUP BY
                 zm."P_ZONE",
                 COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE"),
+                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER),
+                CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER),
                 COALESCE({construction_case}, 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), 'UNKNOWN')
@@ -646,7 +647,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
         return [dict(zip(cols, r)) for r in cursor.fetchall()]
 
     rows, failed = [], []
-    for ch, res in run_chunked("Bulk Sync Sales by Zone:month", months, _chunk):
+    for ch, res in run_chunked("Bulk Sync Sales by Zone:fy", fys, _chunk):
         if res is None:
             failed.append(ch[0])
         else:

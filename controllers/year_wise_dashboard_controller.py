@@ -918,7 +918,7 @@ def _year_wise_hana_chunked(cursor, schema):
     from datetime import date, timedelta
     from helper.sap_connection import get_rolling_sales_boundary
     from helper.sales_filter_helper import (
-        prime_cancel_columns, build_sales_source, active_dealer_cond, list_rep_months, get_rep_year_bounds,
+        prime_cancel_columns, build_sales_source, active_dealer_cond, list_fin_years, get_rep_year_bounds,
         customer_dim_sql, sku_dim_sql, get_tyre_sku_filter, run_chunked, CALENDAR_VIEW
     )
 
@@ -927,19 +927,16 @@ def _year_wise_hana_chunked(cursor, schema):
     rep_2024_s, _ = get_rep_year_bounds(cursor, schema, 2024)
     start_2024 = rep_2024_s or "2024-01-01"
     win_to = (date.today() + timedelta(days=2)).isoformat()
-    months = list_rep_months(cursor, schema, start_2024, win_to)
-    print(f"[Bulk Sync Year-wise] chunked: {len(months)} reporting months from {start_2024} (boundary {boundary})", flush=True)
+    fys = list_fin_years(cursor, schema, start_2024, win_to)
+    print(f"[Bulk Sync Year-wise] year-wise chunked: {len(fys)} financial years from {start_2024} (boundary {boundary})", flush=True)
 
     def _chunk(ch):
-        rm, d_from, d_to, _fy = ch
-        if not rm.isdigit() or len(rm) != 6:
-            return []
-        yr, mo = int(rm[:4]), int(rm[4:6])
-        in_month = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
-                    f'WHERE "REP_MONTH" = \'{rm}\') AND ' + active_dealer_cond(schema, "s"))
+        fy, d_from, d_to = ch
+        in_fy = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
+                 f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
-            schema, d_from, d_to, ["dealer_code", "ndp_value"],
-            boundary=None, alias="s", extra_where=in_month
+            schema, d_from, d_to, ["dealer_code", "invoice_date", "ndp_value"],
+            boundary=None, alias="s", extra_where=in_fy
         )
         sql = f"""
             SELECT
@@ -947,15 +944,17 @@ def _year_wise_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN') AS REGION_CODE,
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN') AS CUSTOMER_TYPE,
-                {yr} AS SALES_YEAR,
-                {mo} AS MONTH_NO,
+                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER) AS SALES_YEAR,
+                CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER) AS MONTH_NO,
                 ROUND(SUM(a.V), 2) AS TOTAL_SALES
             FROM (
                 SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR,
+                       x."invoice_date" AS DT,
                        SUM(COALESCE(x."ndp_value", 0)) AS V
                 FROM ({src}) x
-                GROUP BY LTRIM(TRIM(x."dealer_code"), '0')
+                GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), x."invoice_date"
             ) a
+            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da."FIN_YEAR" = '{fy}'
             INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK", "CH_TYPE"))}) cmd ON cmd.KUNNR_N = a.DLR
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
             LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
@@ -964,14 +963,16 @@ def _year_wise_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
-                COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN')
+                COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN'),
+                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER),
+                CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER)
         """
         cursor.execute(sql)
         cols = [d[0] for d in cursor.description]
         return [dict(zip(cols, r)) for r in cursor.fetchall()]
 
     rows, failed = [], []
-    for ch, res in run_chunked("Bulk Sync Year-wise:month", months, _chunk):
+    for ch, res in run_chunked("Bulk Sync Year-wise:fy", fys, _chunk):
         if res is None:
             failed.append(ch[0])
         else:
