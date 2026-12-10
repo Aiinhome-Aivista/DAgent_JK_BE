@@ -3674,8 +3674,11 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     flags=re.IGNORECASE
                                 )
 
-                                # Auto-heal escaped single quotes (\'Unknown\') from LLM output
-                                run_query = run_query.replace("\\'", "'")
+                                # Auto-heal escaped single quotes (\'Unknown\') and literal \n from LLM output
+                                run_query = run_query.replace("\\'", "'").replace("\\n", "\n")
+
+                                # Auto-heal lowercase quoted "zone_name" alias (HANA stores unquoted AS zone_name as ZONE_NAME)
+                                run_query = run_query.replace('"zone_name"', 'zone_name')
 
                                 # Auto-heal PostgreSQL cast syntax (e.g. ::FLOAT, ::INT) which is invalid in SAP HANA
                                 run_query = re.sub(
