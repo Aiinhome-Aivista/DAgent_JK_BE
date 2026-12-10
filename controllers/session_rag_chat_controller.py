@@ -3861,7 +3861,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             run_query = _p1 + "target_plans" + _p2
                                     run_query = re.sub(r'\bda\.(?:"YMONTH"|YMONTH)\b', 'da."REP_MONTH"', run_query, flags=re.I)
                                     run_query = re.sub(r'\bsk\."?CONSTRUCTION"?\b', 'sk.CONSTUCTION', run_query, flags=re.I)
-                                    if not re.search(r'\bAS\s+construction\b', run_query, re.I):
+                                    if not re.search(r'CONSTUCTION\s+AS\s+construction\b', run_query, re.I):
                                         run_query = re.sub(r'\b([at])\."?construction"?\b', r'\1.CONSTUCTION', run_query, flags=re.I)
                                     run_query = re.sub(r'\bSELECT\s+"?invoice_date"?\s+(FROM\s+(?:"?SAP_S4"?\.)?"?ZITR_DayAttribute_01_TR"?)', r'SELECT "Date_" AS "invoice_date" \1', run_query, flags=re.I)
                                     run_query = re.sub(r'\bda\.(?:"CAL_YEAR"|CAL_YEAR)\b', 'da."FIN_YEAR"', run_query, flags=re.I)
