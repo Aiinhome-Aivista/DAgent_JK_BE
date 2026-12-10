@@ -4163,6 +4163,33 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 else:
                                     sql_results = [dict(r) for r in rows]
                             print(f"[SQL_EXEC] Dictionary mapping done. sql_results count = {len(sql_results)}")
+                            # Deterministic zone filter: if user asked about specific zones (e.g. "East vs West")
+                            # and SQL returned all zones, filter sql_results so text, charts, and table stay aligned.
+                            if sql_results and isinstance(sql_results[0], dict):
+                                _zone_key = next((k for k in sql_results[0].keys() if k.lower() == "zone_name"), None)
+                                _q_low = str(locals().get("user_query") or locals().get("question") or locals().get("prompt") or "").lower()
+                                if _zone_key and not re.search(r'\b(all\s+zones?|zone[\s-]*wise|every\s+zone|each\s+zone)\b', _q_low):
+                                    _distinct_zones = {
+                                        str(r.get(_zone_key) or "").strip()
+                                        for r in sql_results
+                                        if r.get(_zone_key)
+                                    }
+                                    _wanted_zones = set()
+                                    for _z in _distinct_zones:
+                                        _z_low = _z.lower()
+                                        _z_base = re.sub(r'\bzone\b', '', _z_low).strip(" -")
+                                        if re.search(rf'\b{re.escape(_z_low)}\b', _q_low) or (
+                                            _z_base and re.search(rf'\b{re.escape(_z_base)}(?:\s+zone)?\b', _q_low)
+                                        ):
+                                            _wanted_zones.add(_z.upper())
+                                    if _wanted_zones and len(sql_results) > len(_wanted_zones):
+                                        _filtered = [
+                                            r for r in sql_results
+                                            if str(r.get(_zone_key) or "").strip().upper() in _wanted_zones
+                                        ]
+                                        if _filtered:
+                                            sql_results = _filtered
+                                            print(f"[SQL_EXEC] Deterministic zone filter applied ({sorted(_wanted_zones)}): {len(sql_results)} rows kept.")
                             if status_callback:
                                 status_callback("computing", intent=intent, row_count=len(sql_results) if sql_results else 0)
 
