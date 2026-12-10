@@ -732,10 +732,16 @@ def bulk_sync_zone_wise_sales_achievement(mysql_conn, session_id: str, user_id=N
 
         master_months = fetch_master_months(h_cur, schema)
         print(f"[{TABLE_NAME}] Bulk syncing {len(master_months)} months for session {session_id}...", flush=True)
+        from datetime import date, timedelta
+        _recent_cutoff = (date(current_year, int(det_mo), 1) - timedelta(days=62)).strftime("%Y%m")
 
         for m_item in master_months:
             m_no = m_item["month_no"]
             ym = f"{current_year}{str(m_no).zfill(2)}"
+            if ym < _recent_cutoff:
+                _existing = get_cached_data(mysql_conn, session_id, ym)
+                if _existing:
+                    continue
             if m_no == det_mo:
                 sel_date = f"{current_year}-{str(m_no).zfill(2)}-{str(det_day).zfill(2)}"
             else:

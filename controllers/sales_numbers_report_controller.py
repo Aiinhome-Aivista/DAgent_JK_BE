@@ -778,10 +778,16 @@ def bulk_sync_sales_numbers_report(mysql_conn, session_id: str, user_id=None):
 
         sync_months = master_months if master_months else [{"month_no": detected_month}]
         print(f"[{TABLE_NAME}] Bulk syncing {len(sync_months)} months for session {session_id}...", flush=True)
+        from datetime import date, timedelta
+        _recent_cutoff = (date(int(detected_year), int(detected_month), 1) - timedelta(days=62)).strftime("%Y%m")
 
         for m_item in sync_months:
             m_no = m_item["month_no"]
             ym = f"{detected_year}{str(m_no).zfill(2)}"
+            if ym < _recent_cutoff:
+                _existing = get_cached_data(mysql_conn, session_id, ym)
+                if _existing:
+                    continue
             if m_no == detected_month:
                 sel_date = f"{detected_year}-{str(m_no).zfill(2)}-{str(detected_day).zfill(2)}"
             else:

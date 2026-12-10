@@ -707,12 +707,18 @@ def bulk_sync_sales_report_by_values(mysql_conn, session_id: str, user_id=None):
         curr_yr = int(det_year)
         years_to_sync = [curr_yr, curr_yr - 1]
         print(f"[{TABLE_NAME}] Bulk syncing {len(master_months)} months for years {years_to_sync}...", flush=True)
+        from datetime import date, timedelta
+        _recent_cutoff = (date(curr_yr, int(det_month), 1) - timedelta(days=62)).strftime("%Y%m")
 
         for yr in years_to_sync:
             for m_item in master_months:
                 mo_num = m_item["month_no"]
                 ym = f"{yr}{str(mo_num).zfill(2)}"
                 try:
+                    if ym < _recent_cutoff:
+                        _existing = get_cached_data(mysql_conn, session_id, ym)
+                        if _existing:
+                            continue
                     if yr == curr_yr and mo_num == det_month:
                         sel_date = f"{yr}-{str(mo_num).zfill(2)}-{str(det_day).zfill(2)}"
                     else:
