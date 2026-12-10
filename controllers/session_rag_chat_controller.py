@@ -3677,6 +3677,31 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 # Auto-heal escaped single quotes (\'Unknown\') from LLM output
                                 run_query = run_query.replace("\\'", "'")
 
+                                # Auto-heal PostgreSQL cast syntax (e.g. ::FLOAT, ::INT) which is invalid in SAP HANA
+                                run_query = re.sub(
+                                    r'::\s*(?:FLOAT|DOUBLE|INT|INTEGER|BIGINT|SMALLINT|DECIMAL|NUMERIC|VARCHAR|NVARCHAR|DATE|TIMESTAMP)\b',
+                                    '',
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+
+                                # Auto-heal MySQL/MSSQL DATEDIFF(...) to SAP HANA DAYS_BETWEEN(...)
+                                run_query = re.sub(
+                                    r'\bDATEDIFF\s*\(\s*(?:day|dd|d)\s*,\s*([^,]+?)\s*,\s*([^)]+?)\s*\)',
+                                    r'DAYS_BETWEEN(\1, \2)',
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+                                run_query = re.sub(
+                                    r'\bDATEDIFF\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)',
+                                    r'DAYS_BETWEEN(\2, \1)',
+                                    run_query,
+                                    flags=re.IGNORECASE
+                                )
+
+                                # Auto-heal accidental trailing comma before FROM
+                                run_query = re.sub(r',\s*\bFROM\b', '\nFROM', run_query, flags=re.IGNORECASE)
+
                                 # Auto-heal UNION ALL with ORDER BY ... LIMIT (HANA requires parentheses around each SELECT)
                                 if re.search(r'ORDER\s+BY\b.*?\bLIMIT\s+\d+\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE | re.DOTALL):
                                     tokens = re.split(r'(\bLIMIT\s+\d+)\s+UNION\s+ALL\b', run_query, flags=re.IGNORECASE)
