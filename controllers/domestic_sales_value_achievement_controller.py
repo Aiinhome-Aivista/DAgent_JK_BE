@@ -568,12 +568,16 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
             "is_total": is_tot
         }
 
-    def _sum_rows(name, row_a, row_b, is_tot=True):
-        m = round(row_a["prev_year_actual_month"] + row_b["prev_year_actual_month"], 2)
-        mtd = round(row_a["prev_year_actual_mtd"] + row_b["prev_year_actual_mtd"], 2)
-        tgt = round(row_a["target"] + row_b["target"], 2)
-        act = round(row_a["actual"] + row_b["actual"], 2)
-        day = round(row_a["sale_for_the_day"] + row_b["sale_for_the_day"], 2)
+    def _raw_sum_rows(name, raw_dicts, is_tot=True):
+        def _sum_scaled(k):
+            total = sum(float(d.get(k) or 0) for d in raw_dicts)
+            return round(total / scale, 2) if total > 10000 else round(total, 2)
+
+        m = _sum_scaled("PREVIOUS_YEAR_ACTUAL_MONTH")
+        mtd = _sum_scaled("PREVIOUS_YEAR_ACTUAL_MTD")
+        tgt = _sum_scaled("TARGET")
+        act = _sum_scaled("ACTUAL")
+        day = _sum_scaled("SALE_FOR_THE_DAY")
         achv = round((act * 100.0 / tgt), 2) if tgt > 0 else 0.0
         grth = round(((act - mtd) * 100.0 / mtd), 2) if mtd > 0 else 0.0
         return {
@@ -590,9 +594,9 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
 
     r_4w = _calc_row("4 Wheelers", four_w, is_tot=False)
     r_23w = _calc_row("2/3 Wheelers", two_three_w, is_tot=False)
-    r_repl = _sum_rows("Repl (4 & 2/3 Whlrs) - Total", r_4w, r_23w, is_tot=True)
+    r_repl = _raw_sum_rows("Repl (4 & 2/3 Whlrs) - Total", [four_w, two_three_w], is_tot=True)
     r_export = _calc_row("Export", export_row, is_tot=False)
-    r_grand_total = _sum_rows("Total (Repl + Export)", r_repl, r_export, is_tot=True)
+    r_grand_total = _raw_sum_rows("Total (Repl + Export)", [four_w, two_three_w, export_row], is_tot=True)
 
     result_rows = [
         r_4w,

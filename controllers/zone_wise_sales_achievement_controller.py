@@ -376,20 +376,26 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
             continue
         zone_order_seen.add(z_name)
 
-        p_month = round(float(r[3] or 0), 2)
-        p_mtd = round(float(r[4] or 0), 2)
-        tgt = round(float(r[5] or 0), 2)
-        act = round(float(r[6] or 0), 2)
-        s_day = round(float(r[7] or 0), 2)
+        raw_p_month = float(r[3] or 0)
+        raw_p_mtd = float(r[4] or 0)
+        raw_tgt = float(r[5] or 0)
+        raw_act = float(r[6] or 0)
+        raw_s_day = float(r[7] or 0)
+
+        p_month = round(raw_p_month, 2)
+        p_mtd = round(raw_p_mtd, 2)
+        tgt = round(raw_tgt, 2)
+        act = round(raw_act, 2)
+        s_day = round(raw_s_day, 2)
 
         achv_pct = round((act * 100.0 / tgt), 2) if tgt > 0 else 0.0
         grth_pct = round(((act - p_mtd) * 100.0 / p_mtd), 2) if p_mtd > 0 else 0.0
 
-        tot_prev_month += p_month
-        tot_prev_mtd += p_mtd
-        tot_target += tgt
-        tot_actual += act
-        tot_sale_for_the_day += s_day
+        tot_prev_month += raw_p_month
+        tot_prev_mtd += raw_p_mtd
+        tot_target += raw_tgt
+        tot_actual += raw_act
+        tot_sale_for_the_day += raw_s_day
 
         results.append({
             "zone": z_name,

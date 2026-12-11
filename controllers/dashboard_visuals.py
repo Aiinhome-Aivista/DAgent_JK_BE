@@ -4057,7 +4057,11 @@ ORDER BY yr DESC"""
                         target_subtext = f"{filter_subtext} Target" if filter_subtext else f"{yr_tgt} Target"
                         ach_subtext = f"{filter_subtext} Achievement" if filter_subtext else f"{yr_tgt} Achievement"
                     elif ymonth_col and current_year > 0 and current_year_num:
-                        target_conds.append(f"LEFT(CAST({q_name(ymonth_col)} AS NVARCHAR(20)), 4) = '{current_year_num}'" if is_hana else f"LEFT(CAST(st.{q_name(ymonth_col)} AS CHAR(20)), 4) = '{current_year_num}'")
+                        if is_hana:
+                            target_conds.append(f"LEFT(CAST(st.{q_name(ymonth_col)} AS NVARCHAR(20)), 6) IN (SELECT DISTINCT \"REP_MONTH\" FROM \"{user_db}\".\"ZITR_DayAttribute_01_TR\" WHERE \"FIN_YEAR\" = '{current_year_num}')")
+                        else:
+                            next_yr_num = int(current_year_num) + 1
+                            target_conds.append(f"LEFT(CAST(st.{q_name(ymonth_col)} AS CHAR(20)), 6) BETWEEN '{current_year_num}04' AND '{next_yr_num}03'")
                         ref_sales = current_year
                         target_subtext = f"{current_year_num} Target"
                         ach_subtext = f"{current_year_num} Achievement"

@@ -2125,7 +2125,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
     # are applied INSIDE each fact branch; History/Current routed by the rolling boundary.
     from helper.sales_filter_helper import build_sales_source
     _LEGACY_ALL_CH_WHERE = (
-        's."distribution_channel" IN (\'10\', \'20\', \'30\', \'40\', 10, 20, 30, 40) '
+        's."distribution_channel" IN (\'10\', \'50\', 10, 50) '
         'AND (s."indicator_cancel" IS NULL OR s."indicator_cancel" NOT IN (\'X\', \'Y\', \'1\'))')
     _LEGACY_CH10_WHERE = (
         '(s."distribution_channel" = \'10\' OR s."distribution_channel" = 10) '
