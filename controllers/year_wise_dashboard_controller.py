@@ -936,7 +936,7 @@ def _year_wise_hana_chunked(cursor, schema):
                  f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
             schema, d_from, d_to, ["dealer_code", "invoice_date", "ndp_value"],
-            boundary=None, alias="s", extra_where=in_fy
+            boundary=boundary, alias="s", extra_where=in_fy
         )
         sql = f"""
             SELECT
