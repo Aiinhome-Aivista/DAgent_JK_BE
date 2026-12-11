@@ -372,7 +372,14 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
 
     for r in raw_rows:
         z_name, s_order = _clean_zone(r[0], r[1])
-        if z_name in zone_order_seen or "UNKNOWN" in z_name.upper():
+        if "UNKNOWN" in z_name.upper():
+            tot_prev_month += float(r[3] or 0)
+            tot_prev_mtd += float(r[4] or 0)
+            tot_target += float(r[5] or 0)
+            tot_actual += float(r[6] or 0)
+            tot_sale_for_the_day += float(r[7] or 0)
+            continue
+        if z_name in zone_order_seen:
             continue
         zone_order_seen.add(z_name)
 
