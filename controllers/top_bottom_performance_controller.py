@@ -374,9 +374,9 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
     """Fetch max(days_list) once from HANA grouped by (entity_name, invoice_date) and slice each day window in Python."""
     from helper.sales_filter_helper import (
         get_common_sales_where_clause, build_sales_source,
-        customer_dim_sql, sku_dim_sql, get_sap_view_name
+        customer_dim_sql, sku_dim_sql
     )
-    from helper.sap_connection import sanitize_and_execute_hana
+    from helper.sap_connection import sanitize_and_execute_hana, get_sap_view_name
     from datetime import date, datetime, timedelta
 
     max_days = max(days_list)
