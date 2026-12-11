@@ -3087,6 +3087,23 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 churn_ans, churn_follow_ups = churn_res
                 churn_sql = ""
                 churn_vis = []
+            _advance_turn(session_id)
+            actual_visit = _save_history(
+                get_connection_func,
+                session_id,
+                user_id,
+                question,
+                churn_ans,
+                churn_follow_ups,
+                "customer_churn",
+                "answer",
+                login_token=login_token,
+                visualizations=churn_vis,
+                chat_id=active_chat_id,
+                generated_sql=churn_sql,
+                visit_number=visit_number,
+                force_new=force_new,
+            )
             return jsonify({
                 "status": "success",
                 "statusCode": 200,
@@ -3095,7 +3112,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "visualizations": churn_vis,
                 "sql_query": churn_sql,
                 "chat_id": active_chat_id,
-                "visit_number": visit_number,
+                "visit_number": actual_visit,
                 "intent": "customer_churn",
             }), 200
     except Exception as churn_err:
