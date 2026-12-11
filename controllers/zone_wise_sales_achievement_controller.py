@@ -277,8 +277,8 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
 
     FACT_CLASSIFIED AS (
         SELECT
-            zm."NAME" AS Zone_Name,
-            zm."P_ZONE" AS Zone_Code,
+            COALESCE(NULLIF(TRIM(zm."NAME"), ''), 'UNKNOWN') AS Zone_Name,
+            COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), 'UNKNOWN') AS Zone_Code,
             s."invoice_date",
             s."invoice_value"
         FROM SALES_BASE s
@@ -296,7 +296,6 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
               OR
               (S."distribution_channel" IN ('50', 50) AND S."LAND1" IN ('NP', 'BT'))
           )
-          AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
     ),
 
     AGG_SALES AS (
@@ -313,16 +312,15 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
 
     AGG_TARGET AS (
         SELECT
-            zm."NAME" AS Zone_Name,
-            zm."P_ZONE" AS Zone_Code,
+            COALESCE(NULLIF(TRIM(zm."NAME"), ''), 'UNKNOWN') AS Zone_Name,
+            COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), 'UNKNOWN') AS Zone_Code,
             SUM(COALESCE(NULLIF(tgt."REV_PLAN_VAL", 0), tgt."PLAN_VALUE", 0)) / 10000000.0 AS Target_Val
         FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" tgt
         LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(tgt."TERR_CODE") = TRIM(tm."BZIRK"))
         LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(COALESCE(NULLIF(TRIM(tgt."REG_CODE"), ''), NULLIF(TRIM(tm."REGIO"), ''))) = TRIM(rm."region_code"))
         LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON (zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), '')))
         WHERE {target_where}
-          AND zm."NAME" IS NOT NULL AND TRIM(zm."NAME") != '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
-        GROUP BY zm."NAME", zm."P_ZONE"
+        GROUP BY COALESCE(NULLIF(TRIM(zm."NAME"), ''), 'UNKNOWN'), COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), 'UNKNOWN')
     ),
 
     ALL_ZONES AS (
