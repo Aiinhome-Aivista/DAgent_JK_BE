@@ -366,8 +366,8 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
         COALESCE(SUM(s.Curr_Actual), 0) AS Curr_Actual,
         COALESCE(SUM(s.Sale_For_Day), 0) AS Sale_For_Day
     FROM (SELECT 1 AS D FROM DUMMY) d
-    LEFT JOIN AGG_SALES s ON (s.Zone_Code = 'UNKNOWN' OR UPPER(TRIM(s.Zone_Name)) = 'UNKNOWN')
-    LEFT JOIN AGG_TARGET t ON (t.Zone_Code = 'UNKNOWN' OR UPPER(TRIM(t.Zone_Name)) = 'UNKNOWN')
+    LEFT JOIN AGG_SALES s ON (s.Zone_Code IS NULL OR (s.Zone_Code NOT IN (SELECT Zone_Code FROM ALL_ZONES) AND s.Zone_Name NOT IN (SELECT Zone_Name FROM ALL_ZONES)))
+    LEFT JOIN AGG_TARGET t ON (t.Zone_Code IS NULL OR (t.Zone_Code NOT IN (SELECT Zone_Code FROM ALL_ZONES) AND t.Zone_Name NOT IN (SELECT Zone_Name FROM ALL_ZONES)))
     ORDER BY 3 ASC
     """
 
