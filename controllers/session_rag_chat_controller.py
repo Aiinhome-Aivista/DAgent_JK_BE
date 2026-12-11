@@ -3846,6 +3846,13 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     )
                                     if '"SPART"' not in run_query and not re.search(r'\b(only\s+(?:for\s+)?(?:distribution\s+)?channel|channel\s*\d+\s*only)\b', str(locals().get("question") or locals().get("user_message") or ""), re.I):
                                         def _build_repl_filter(m):
+                                            before = run_query[:m.start()]
+                                            # Never rewrite inside CASE WHEN or on CancelledSalesInvoice (which has no SPART/LAND1)
+                                            if re.search(r'\bWHEN\s*\(?\s*$', before, re.I):
+                                                return m.group(0)
+                                            last_from = before.rfind('FROM ')
+                                            if last_from != -1 and 'ZPVF_SD_CancelledSalesInvoice_01_TR' in before[last_from:]:
+                                                return m.group(0)
                                             p = m.group(1) or ""
                                             return (
                                                 f'({p}"distribution_channel" IN (\'10\', \'50\') AND {p}"SPART" IN (\'10\', \'20\') '
@@ -3866,9 +3873,17 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                                 f' AND (({_p}"distribution_channel" IN (\'10\', 10) AND COALESCE(NULLIF({_p}"LAND1", \'\'), \'IN\') IN (\'IN\', \'NP\', \'BT\')) '
                                                 f'OR ({_p}"distribution_channel" IN (\'50\', 50) AND {_p}"LAND1" IN (\'NP\', \'BT\')))'
                                             )
+                                            def _append_land1(m):
+                                                before = run_query[:m.start()]
+                                                if re.search(r'\bWHEN\s*\(?\s*$', before, re.I):
+                                                    return m.group(0)
+                                                last_from = before.rfind('FROM ')
+                                                if last_from != -1 and 'ZPVF_SD_CancelledSalesInvoice_01_TR' in before[last_from:]:
+                                                    return m.group(0)
+                                                return m.group(1) + _land1_cond
                                             run_query = re.sub(
                                                 r'((?:\w+\.)?"distribution_channel"\s+IN\s*\(\s*\'10\'\s*,\s*\'50\'\s*\))',
-                                                rf'\1{_land1_cond}',
+                                                _append_land1,
                                                 run_query,
                                                 flags=re.I
                                             )
