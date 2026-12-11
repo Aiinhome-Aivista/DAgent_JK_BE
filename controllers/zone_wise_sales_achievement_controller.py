@@ -314,7 +314,7 @@ def query_zone_wise_sales_achievement_hana(cursor, schema, year_month: str, sele
         SELECT
             COALESCE(NULLIF(TRIM(zm."NAME"), ''), 'UNKNOWN') AS Zone_Name,
             COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), 'UNKNOWN') AS Zone_Code,
-            SUM(COALESCE(NULLIF(tgt."REV_PLAN_VAL", 0), tgt."PLAN_VALUE", 0)) / 10000000.0 AS Target_Val
+            SUM(COALESCE(tgt."PLAN_VALUE", 0)) / 10000000.0 AS Target_Val
         FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" tgt
         LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(tgt."TERR_CODE") = TRIM(tm."BZIRK"))
         LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(COALESCE(NULLIF(TRIM(tgt."REG_CODE"), ''), NULLIF(TRIM(tm."REGIO"), ''))) = TRIM(rm."region_code"))
