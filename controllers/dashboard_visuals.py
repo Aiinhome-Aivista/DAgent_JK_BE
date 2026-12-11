@@ -4525,7 +4525,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
     )
 
     prime_cancel_columns(cursor, schema)
-    boundary = _default_metrics_boundary(cursor, schema)
+    boundary = get_rolling_sales_boundary(cursor, schema)
     _common = _default_metrics_common_where("s")
 
     today = date.today()
