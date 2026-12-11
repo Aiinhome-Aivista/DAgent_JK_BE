@@ -897,6 +897,13 @@ def build_full_report(existing_report, metrics):
                 top_skus_lines.append(f"{s_rk}. {s_title} (Sales Value: ₹{s_rev:,.2f} Cr)")
     top_skus_str = "\n".join(top_skus_lines)
 
+    dist_section_str = "\n".join([
+        f"- **Replacement Channel Revenue (Overall: {date_range_str})**: {d_rep}",
+        # f"- **OEM Channel Revenue (Overall: {date_range_str})**: {d_oem}",
+        # f"- **STU Channel Revenue (Overall: {date_range_str})**: {d_stu}",
+        # f"- **DEF Channel Revenue (Overall: {date_range_str})**: {d_def}",
+    ])
+
     report_text = f"""# Executive Sales & Performance Analysis
 
 ### Executive Summary
@@ -943,10 +950,7 @@ Sales performance analysis across {date_range_str} demonstrates total revenue of
 {geo_section_str}
 
 **7. Distribution**
-- **Replacement Channel Revenue (Overall: {date_range_str})**: {d_rep}
-- **OEM Channel Revenue (Overall: {date_range_str})**: {d_oem}
-- **STU Channel Revenue (Overall: {date_range_str})**: {d_stu}
-- **DEF Channel Revenue (Overall: {date_range_str})**: {d_def}
+{dist_section_str}
 
 **8. Target Performance**
 - **Total Target Value (Overall: {date_range_str})**: ₹{tgt_val:,.2f} Cr
