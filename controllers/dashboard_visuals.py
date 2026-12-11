@@ -4577,6 +4577,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
             SELECT da.FY, da.YR, da.MO, ROUND(SUM(COALESCE(x."ndp_value", 0)) / 10000000, 2)
             FROM ({src_rev}) x
             INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
+            WHERE 1=1 {_hana_active_dealer_in(schema, "x")}
             GROUP BY da.FY, da.YR, da.MO
         """
         cursor.execute(rev_sql)
