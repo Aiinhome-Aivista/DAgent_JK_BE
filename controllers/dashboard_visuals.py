@@ -4574,7 +4574,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
                f'WHERE CAST("FIN_YEAR" AS INT) = {int(fy)} AND "REP_MONTH" IS NOT NULL)')
 
         rev_sql = f"""
-            SELECT da.FY, da.YR, da.MO, ROUND(SUM(COALESCE(x."ndp_value", 0)) / 10000000, 2)
+            SELECT da.FY, da.YR, da.MO, SUM(COALESCE(x."ndp_value", 0)) / 10000000.0
             FROM ({src_rev}) x
             INNER JOIN {cal} da ON x."invoice_date" = da."Date_"
             WHERE 1=1 {_hana_active_dealer_in(schema, "x")}
