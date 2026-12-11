@@ -72,9 +72,9 @@ def _val(r, *keys, default=None):
     if not isinstance(r, dict):
         return default
     for k in keys:
-        lk = str(k).lower()
-        if lk in r and r[lk] is not None:
-            return r[lk]
+        for variant in (k, str(k).lower(), str(k).upper()):
+            if variant in r and r[variant] is not None:
+                return r[variant]
     return default
 
 
@@ -968,7 +968,7 @@ def _year_wise_hana_chunked(cursor, schema):
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER)
         """
         cursor.execute(sql)
-        cols = [d[0] for d in cursor.description]
+        cols = [str(d[0]).lower() for d in cursor.description]
         return [dict(zip(cols, r)) for r in cursor.fetchall()]
 
     rows, failed = [], []
