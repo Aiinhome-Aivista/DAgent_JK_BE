@@ -390,8 +390,19 @@ def _tyre_sales_hana_chunked(cursor, schema):
                             WHEN '4' THEN 'Bias' WHEN '5' THEN 'Radial' WHEN '6' THEN 'Bias'
                             ELSE 'Others' END"""
 
+    max_fy = max(int(x[0]) for x in fys) if fys else 0
+
     def _chunk(ch):
+        import json, os, tempfile
         fy, d_from, d_to = ch
+        cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
+        cache_file = os.path.join(cache_dir, f"tyre_sales_{schema}_{fy}.json")
+        if int(fy) < max_fy and os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as cf:
+                    return json.load(cf)
+            except Exception:
+                pass
         in_fy = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
                  f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
@@ -434,7 +445,15 @@ def _tyre_sales_hana_chunked(cursor, schema):
         """
         cursor.execute(sql)
         cols = [d[0] for d in cursor.description]
-        return [dict(zip(cols, r)) for r in cursor.fetchall()]
+        res = [dict(zip(cols, r)) for r in cursor.fetchall()]
+        if int(fy) < max_fy and res:
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+                with open(cache_file, "w", encoding="utf-8") as cf:
+                    json.dump(res, cf, default=str)
+            except Exception:
+                pass
+        return res
 
     rows, failed = [], []
     for ch, res in run_chunked("Bulk Sync Tyre Sales:fy", fys, _chunk):

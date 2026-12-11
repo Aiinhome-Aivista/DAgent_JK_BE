@@ -228,6 +228,111 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     return top_10, bottom_10
 
 
+def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_list):
+    """Fetch max(days_list) once from HANA grouped by (entity_name, invoice_date) and slice each day window in Python."""
+    from helper.sales_filter_helper import (
+        get_common_sales_where_clause, build_sales_source,
+        customer_dim_sql, sku_dim_sql, get_sap_view_name
+    )
+    from helper.sap_connection import sanitize_and_execute_hana
+    from datetime import date, datetime, timedelta
+
+    max_days = max(days_list)
+    curr_view = get_sap_view_name(cursor, schema, "ZPVF_SD_CurrentSales_01_TR") or "ZPVF_SD_CurrentSales_01_TR"
+    terr_view = get_sap_view_name(cursor, schema, "ZIVF_TerritoryMaster_01_TR") or "ZIVF_TerritoryMaster_01_TR"
+    reg_view = get_sap_view_name(cursor, schema, "ZIVF_RegionMaster_MD_01") or "ZIVF_RegionMaster_MD_01"
+    cat_view = get_sap_view_name(cursor, schema, "ZIVF_CategoryMaster_01_TR") or "ZIVF_CategoryMaster_01_TR"
+
+    anchor_dt = date.today() - timedelta(days=1)
+
+    d_from = (anchor_dt - timedelta(days=max(1, max_days) - 1)).strftime("%Y-%m-%d")
+    d_to = anchor_dt.strftime("%Y-%m-%d")
+
+    extra_where = ""
+    if dimension in ("Customers", "Dealers", "Territories", "Regions"):
+        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0'
+    src = build_sales_source(
+        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "invoice_date"],
+        boundary=d_from, alias="s", extra_where=extra_where
+    )
+    agg = f"""
+        SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
+               TRIM(x."SKU") AS SKU_T, x."invoice_date" AS INV_DT, SUM(COALESCE(x."ndp_value", 0)) AS V
+        FROM ({src}) x
+        GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU"), x."invoice_date"
+    """
+
+    cust_cols = ("NAME1", "BNAME", "KTOKD", "CH_TYPE", "BZIRK")
+    cust = f'INNER JOIN ({customer_dim_sql(schema, extra_columns=cust_cols)}) cm ON cm.KUNNR_N = a.DLR'
+    sku_cols = ("MAKTX", "PROD_TITLE") if dimension == "Materials" else ()
+    tyre = 'COALESCE(sk."CAT_CODE", \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
+    cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
+
+    if dimension == "Customers":
+        entity_expr, joins, extra_filter = cust_name, cust, ""
+    elif dimension == "Dealers":
+        entity_expr, joins = cust_name, cust
+        extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\')'
+    elif dimension == "Territories":
+        entity_expr = 'tm."NAME"'
+        joins = f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")'
+        extra_filter = 'AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> \'\''
+    elif dimension == "Regions":
+        entity_expr = 'rm."region_name"'
+        joins = (f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
+                 f'JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
+        extra_filter = 'AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
+    elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
+        entity_expr = 'TRIM(cat."CAT_DESC")'
+        joins = (f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=())}) sk ON sk.MATNR_T = a.SKU_T\n'
+                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'FROM "{schema}"."{cat_view}" GROUP BY TRIM("CAT_CODE")) cat ON sk."CAT_CODE" = cat."CAT_CODE"')
+        extra_filter = ('AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' '
+                        'AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
+    else:
+        entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
+        joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
+        extra_filter = f'AND {tyre}'
+
+    sql = f"""
+        SELECT
+            {entity_expr} AS entity_name,
+            a.INV_DT AS inv_dt,
+            SUM(a.V) AS sales_value
+        FROM ({agg}) a
+        {joins}
+        WHERE 1 = 1
+          {extra_filter}
+        GROUP BY {entity_expr}, a.INV_DT
+    """
+    sanitize_and_execute_hana(cursor, schema, sql)
+    rows = _fetchall_dict(cursor)
+
+    out = {}
+    for d in days_list:
+        cutoff = anchor_dt - timedelta(days=max(1, d) - 1)
+        totals = {}
+        for r in rows:
+            name = str(r.get("entity_name") or r.get("ENTITY_NAME") or "").strip()
+            if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
+                continue
+            dt_val = r.get("inv_dt") or r.get("INV_DT")
+            if isinstance(dt_val, str):
+                dt_val = datetime.strptime(dt_val[:10], "%Y-%m-%d").date()
+            elif hasattr(dt_val, "date"):
+                dt_val = dt_val.date()
+            if dt_val and dt_val >= cutoff:
+                totals[name] = totals.get(name, 0.0) + float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
+
+        clean_rows = [{"name": k, "sales_value": round(v, 2)} for k, v in totals.items() if v > 0]
+        clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
+        top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
+        bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
+        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]
+        out[d] = (top_10, bottom_10)
+    return out
+
+
 def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: int):
     """Fallback query on local MySQL workspace tables if HANA is unavailable."""
     day_offset = max(1, days) - 1
@@ -330,6 +435,111 @@ def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: 
     return top_10, bottom_10
 
 
+def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_list):
+    """Fetch max(days_list) once from HANA grouped by (entity_name, invoice_date) and slice each day window in Python."""
+    from helper.sales_filter_helper import (
+        get_common_sales_where_clause, build_sales_source,
+        customer_dim_sql, sku_dim_sql, get_sap_view_name
+    )
+    from helper.sap_connection import sanitize_and_execute_hana
+    from datetime import date, datetime, timedelta
+
+    max_days = max(days_list)
+    curr_view = get_sap_view_name(cursor, schema, "ZPVF_SD_CurrentSales_01_TR") or "ZPVF_SD_CurrentSales_01_TR"
+    terr_view = get_sap_view_name(cursor, schema, "ZIVF_TerritoryMaster_01_TR") or "ZIVF_TerritoryMaster_01_TR"
+    reg_view = get_sap_view_name(cursor, schema, "ZIVF_RegionMaster_MD_01") or "ZIVF_RegionMaster_MD_01"
+    cat_view = get_sap_view_name(cursor, schema, "ZIVF_CategoryMaster_01_TR") or "ZIVF_CategoryMaster_01_TR"
+
+    anchor_dt = date.today() - timedelta(days=1)
+
+    d_from = (anchor_dt - timedelta(days=max(1, max_days) - 1)).strftime("%Y-%m-%d")
+    d_to = anchor_dt.strftime("%Y-%m-%d")
+
+    extra_where = ""
+    if dimension in ("Customers", "Dealers", "Territories", "Regions"):
+        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0'
+    src = build_sales_source(
+        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "invoice_date"],
+        boundary=d_from, alias="s", extra_where=extra_where
+    )
+    agg = f"""
+        SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
+               TRIM(x."SKU") AS SKU_T, x."invoice_date" AS INV_DT, SUM(COALESCE(x."ndp_value", 0)) AS V
+        FROM ({src}) x
+        GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU"), x."invoice_date"
+    """
+
+    cust_cols = ("NAME1", "BNAME", "KTOKD", "CH_TYPE", "BZIRK")
+    cust = f'INNER JOIN ({customer_dim_sql(schema, extra_columns=cust_cols)}) cm ON cm.KUNNR_N = a.DLR'
+    sku_cols = ("MAKTX", "PROD_TITLE") if dimension == "Materials" else ()
+    tyre = 'COALESCE(sk."CAT_CODE", \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
+    cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
+
+    if dimension == "Customers":
+        entity_expr, joins, extra_filter = cust_name, cust, ""
+    elif dimension == "Dealers":
+        entity_expr, joins = cust_name, cust
+        extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\')'
+    elif dimension == "Territories":
+        entity_expr = 'tm."NAME"'
+        joins = f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")'
+        extra_filter = 'AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> \'\''
+    elif dimension == "Regions":
+        entity_expr = 'rm."region_name"'
+        joins = (f'{cust}\nJOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
+                 f'JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
+        extra_filter = 'AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
+    elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
+        entity_expr = 'TRIM(cat."CAT_DESC")'
+        joins = (f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=())}) sk ON sk.MATNR_T = a.SKU_T\n'
+                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'FROM "{schema}"."{cat_view}" GROUP BY TRIM("CAT_CODE")) cat ON sk."CAT_CODE" = cat."CAT_CODE"')
+        extra_filter = ('AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' '
+                        'AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
+    else:
+        entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
+        joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
+        extra_filter = f'AND {tyre}'
+
+    sql = f"""
+        SELECT
+            {entity_expr} AS entity_name,
+            a.INV_DT AS inv_dt,
+            SUM(a.V) AS sales_value
+        FROM ({agg}) a
+        {joins}
+        WHERE 1 = 1
+          {extra_filter}
+        GROUP BY {entity_expr}, a.INV_DT
+    """
+    sanitize_and_execute_hana(cursor, schema, sql)
+    rows = _fetchall_dict(cursor)
+
+    out = {}
+    for d in days_list:
+        cutoff = anchor_dt - timedelta(days=max(1, d) - 1)
+        totals = {}
+        for r in rows:
+            name = str(r.get("entity_name") or r.get("ENTITY_NAME") or "").strip()
+            if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
+                continue
+            dt_val = r.get("inv_dt") or r.get("INV_DT")
+            if isinstance(dt_val, str):
+                dt_val = datetime.strptime(dt_val[:10], "%Y-%m-%d").date()
+            elif hasattr(dt_val, "date"):
+                dt_val = dt_val.date()
+            if dt_val and dt_val >= cutoff:
+                totals[name] = totals.get(name, 0.0) + float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
+
+        clean_rows = [{"name": k, "sales_value": round(v, 2)} for k, v in totals.items() if v > 0]
+        clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
+        top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
+        bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
+        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]
+        out[d] = (top_10, bottom_10)
+    return out
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Bulk Sync Function (Called by Scheduler & On-Demand)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -392,10 +602,16 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
         t0 = time.time()
         print(f"[Bulk Sync Top/Bottom] Starting sync for session={effective_session}, is_hana={is_hana}, schema={sap_schema}...", flush=True)
         for dim in CORE_DIMENSIONS:
+            if is_hana:
+                try:
+                    day_slices = _compute_top_bottom_all_days_hana(source_cursor, sap_schema, dim, SUPPORTED_DAYS)
+                except Exception as dim_err:
+                    print(f"[Bulk Sync Top/Bottom] Error on {dim}: {dim_err}", flush=True)
+                    day_slices = {}
             for d in SUPPORTED_DAYS:
                 try:
                     if is_hana:
-                        top_10, bottom_10 = _compute_top_bottom_slice_hana(source_cursor, sap_schema, dim, d)
+                        top_10, bottom_10 = day_slices.get(d, ([], []))
                     else:
                         top_10, bottom_10 = _compute_top_bottom_slice_mysql(source_cursor, user_db, dim, d)
 
