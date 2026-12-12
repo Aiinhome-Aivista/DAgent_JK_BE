@@ -395,6 +395,20 @@ def parse_schedule_trigger(schedule_time: str, frequency: str = "daily"):
         return CronTrigger(hour=hour_str, minute=minute)
     elif freq == "hourly":
         return CronTrigger(minute=minute)
+    elif freq.startswith("custom_"):
+        import re as _re
+        from datetime import datetime, timezone, timedelta
+        from apscheduler.triggers.interval import IntervalTrigger
+        m_cust = _re.match(r'^custom_(\d+)([hm])$', freq)
+        if m_cust:
+            val = max(1, int(m_cust.group(1)))
+            unit = m_cust.group(2)
+            ist = timezone(timedelta(hours=5, minutes=30))
+            start_dt = datetime.now(ist).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if unit == "m":
+                return IntervalTrigger(minutes=val, start_date=start_dt)
+            return IntervalTrigger(hours=val, start_date=start_dt)
+        return CronTrigger(hour=hour, minute=minute)
     else:
         return CronTrigger(hour=hour, minute=minute)
 
@@ -505,6 +519,16 @@ def get_next_run_time(schedule_time: str = None, frequency: str = "daily"):
                 if cand <= now:
                     cand += timedelta(hours=1)
                 return cand.strftime("%Y-%m-%d %H:%M:%S")
+            elif freq.startswith("custom_"):
+                import re as _re
+                m_cust = _re.match(r'^custom_(\d+)([hm])$', freq)
+                if m_cust:
+                    val = max(1, int(m_cust.group(1)))
+                    step = timedelta(minutes=val) if m_cust.group(2) == "m" else timedelta(hours=val)
+                    cand = now.replace(hour=h, minute=m, second=0, microsecond=0)
+                    while cand <= now:
+                        cand += step
+                    return cand.strftime("%Y-%m-%d %H:%M:%S")
             elif freq in ("twice_daily", "2_times_daily"):
                 candidates = [
                     now.replace(hour=h, minute=m, second=0, microsecond=0),
