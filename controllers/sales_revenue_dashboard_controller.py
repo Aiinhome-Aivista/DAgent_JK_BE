@@ -327,7 +327,12 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
     start_year_date = rep_s or f"{curr_year}-01-01"
     end_year_cond_s = f"AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
     end_year_cond_cs = f"AND cs.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
-    plan_year_like = f"{curr_year}%"
+    plan_month_cond = (
+        f'LEFT(CAST(P."YMONTH" AS NVARCHAR(20)), 6) IN ('
+        f'SELECT DISTINCT CAST("REP_MONTH" AS NVARCHAR(6)) '
+        f'FROM "{schema}"."ZITR_DayAttribute_01_TR" '
+        f'WHERE "FIN_YEAR" = \'{curr_year}\')'
+    )
     sales_filter_s = get_common_sales_where_clause("s", include_land1=True)
     sales_filter_cs = get_common_sales_where_clause("cs", include_land1=True)
     cust_filter_c = get_common_customer_filter("C")
@@ -424,7 +429,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" P
             INNER JOIN TERRITORY_MAP T ON TRIM(P."TERR_CODE") = T.BZIRK
             LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
-            WHERE P."YMONTH" LIKE '{plan_year_like}'
+            WHERE {plan_month_cond}
             GROUP BY COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
         )
         SELECT
@@ -515,7 +520,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" P
             INNER JOIN TERRITORY_MAP T ON TRIM(P."TERR_CODE") = T.BZIRK
             LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
-            WHERE P."YMONTH" LIKE '{plan_year_like}'
+            WHERE {plan_month_cond}
             GROUP BY T.BZIRK, COALESCE(NULLIF(T.TERRITORY_NAME, ''), T.BZIRK),
                      COALESCE(NULLIF(RM.REGION_NAME, ''), NULLIF(T.REGIO, ''), 'Other Region'),
                      COALESCE(NULLIF(RM.REGION_CODE, ''), NULLIF(T.REGIO, '')),
@@ -582,7 +587,7 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
             FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" P
             INNER JOIN TERRITORY_MAP T ON TRIM(P."TERR_CODE") = T.BZIRK
             LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
-            WHERE P."YMONTH" LIKE '{plan_year_like}'
+            WHERE {plan_month_cond}
             GROUP BY COALESCE(NULLIF(RM.REGION_NAME, ''), NULLIF(T.REGIO, ''), 'Other Region'),
                      COALESCE(NULLIF(RM.REGION_CODE, ''), NULLIF(T.REGIO, '')),
                      COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
