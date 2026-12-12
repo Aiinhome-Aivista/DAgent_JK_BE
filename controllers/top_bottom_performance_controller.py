@@ -118,9 +118,8 @@ def _resolve_rep_month_start(cursor, schema: str, anchor_dt):
     the active reporting month. Falls back to None if unavailable.
     """
     from datetime import datetime
-    from helper.sales_filter_helper import get_sap_view_name
     try:
-        da_view = get_sap_view_name(cursor, schema, "ZITR_DayAttribute_01_TR") or "ZITR_DayAttribute_01_TR"
+        da_view = "ZITR_DayAttribute_01_TR"
         anchor_str = anchor_dt.strftime("%Y-%m-%d")
         sql = f"""
             SELECT MIN(d."Date_") AS rep_start
@@ -376,14 +375,14 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
         get_common_sales_where_clause, build_sales_source,
         customer_dim_sql, sku_dim_sql
     )
-    from helper.sap_connection import sanitize_and_execute_hana, get_sap_view_name
+    from helper.sap_connection import sanitize_and_execute_hana
     from datetime import date, datetime, timedelta
 
     max_days = max(days_list)
-    curr_view = get_sap_view_name(cursor, schema, "ZPVF_SD_CurrentSales_01_TR") or "ZPVF_SD_CurrentSales_01_TR"
-    terr_view = get_sap_view_name(cursor, schema, "ZIVF_TerritoryMaster_01_TR") or "ZIVF_TerritoryMaster_01_TR"
-    reg_view = get_sap_view_name(cursor, schema, "ZIVF_RegionMaster_MD_01") or "ZIVF_RegionMaster_MD_01"
-    cat_view = get_sap_view_name(cursor, schema, "ZIVF_CategoryMaster_01_TR") or "ZIVF_CategoryMaster_01_TR"
+    curr_view = "ZPVF_SD_CurrentSales_01_TR"
+    terr_view = "ZIVF_TerritoryMaster_01_TR"
+    reg_view = "ZIVF_RegionMaster_MD_01"
+    cat_view = "ZIVF_CategoryMaster_01_TR"
 
     anchor_dt = date.today() - timedelta(days=1)
     if rep_month_start is None:
