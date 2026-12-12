@@ -894,3 +894,4 @@ def get_tyre_sales_data_controller(get_db_connection):
             try: conn.close()
             except Exception: pass
 
+# add filter

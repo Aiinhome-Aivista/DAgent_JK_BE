@@ -604,7 +604,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
         import json, os, tempfile
         fy, d_from, d_to = ch
         cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
-        cache_file = os.path.join(cache_dir, f"sales_by_zone_{schema}_{fy}.json")
+        cache_file = os.path.join(cache_dir, f"sales_by_zone_v2_{schema}_{fy}.json")
         if int(fy) < max_fy and os.path.exists(cache_file):
             try:
                 with open(cache_file, "r", encoding="utf-8") as cf:
@@ -644,6 +644,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
             LEFT JOIN ({sku_dim_sql(schema, extra_columns=("TYRE_TYPE", "CONSTUCTION"))}) sd ON sd.MATNR_T = a.SKU_T
             LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
             WHERE zm."NAME" IS NOT NULL AND TRIM(zm."NAME") <> '' AND UPPER(TRIM(zm."NAME")) NOT LIKE '%UNKNOWN%'
+              AND {get_tyre_sku_filter("sd")}
             GROUP BY
                 zm."P_ZONE",
                 COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE"),
