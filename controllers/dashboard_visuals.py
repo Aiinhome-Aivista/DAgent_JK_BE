@@ -3488,9 +3488,9 @@ WHERE (
 
                     if cust_tbl4:
                         q_yoy_hana += f"""
-  AND NOT EXISTS (
-      SELECT 1 FROM {q_tbl(cust_tbl4)} cm
-      WHERE (cm."KUNNR" = t."dealer_code" OR LTRIM(cm."KUNNR", '0') = LTRIM(t."dealer_code", '0')) AND UPPER(TRIM(cm."KLABC")) = 'X'
+  AND LTRIM(TRIM(t."dealer_code"), '0') IN (
+      SELECT LTRIM(TRIM(cm."KUNNR"), '0') FROM {q_tbl(cust_tbl4)} cm
+      WHERE COALESCE(cm."KLABC", '') <> 'X' AND cm."KUNNR" IS NOT NULL
   )"""
 
                     if is_geo_restricted and hana_geo_exists_sales:
