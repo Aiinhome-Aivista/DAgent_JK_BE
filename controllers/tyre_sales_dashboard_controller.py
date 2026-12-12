@@ -396,7 +396,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
         import json, os, tempfile
         fy, d_from, d_to = ch
         cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
-        cache_file = os.path.join(cache_dir, f"tyre_sales_{schema}_{fy}.json")
+        cache_file = os.path.join(cache_dir, f"tyre_sales_v2_{schema}_{fy}.json")
         if int(fy) < max_fy and os.path.exists(cache_file):
             try:
                 with open(cache_file, "r", encoding="utf-8") as cf:
@@ -407,7 +407,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
                  f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
             schema, d_from, d_to, ["dealer_code", "SKU", "invoice_date", "ndp_value"],
-            boundary=None, alias="s", extra_where=in_fy
+            boundary=boundary, alias="s", extra_where=in_fy
         )
         sql = f"""
             SELECT
@@ -417,7 +417,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN') AS CUSTOMER_CATEGORY,
                 COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
                 COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER) AS SALES_YEAR,
+                CAST(da."FIN_YEAR" AS INTEGER) AS SALES_YEAR,
                 ROUND(SUM(a.V), 2) AS TOTAL_SALES
             FROM (
                 SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(x."SKU") AS SKU_T,
@@ -433,7 +433,11 @@ def _tyre_sales_hana_chunked(cursor, schema):
             LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON COALESCE(tm."P_ZONE", rm."zone_code") = zm."P_ZONE"
             LEFT JOIN ({sku_dim_sql(schema, extra_columns=("TYRE_TYPE", "CONSTUCTION"))}) sd ON sd.MATNR_T = a.SKU_T
             LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
-            WHERE (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
+            WHERE {get_tyre_sku_filter("sd")}
+              AND (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
+              AND cat."CAT_DESC" IS NOT NULL
+              AND TRIM(cat."CAT_DESC") <> ''
+              AND TRIM(cat."CAT_DESC") <> '0'
             GROUP BY
                 COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN'),
@@ -441,7 +445,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN'),
                 COALESCE({construction_case}, 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER)
+                CAST(da."FIN_YEAR" AS INTEGER)
         """
         cursor.execute(sql)
         cols = [d[0] for d in cursor.description]
