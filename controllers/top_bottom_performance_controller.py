@@ -395,7 +395,7 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
 
     extra_where = ""
     if dimension in ("Customers", "Dealers", "Territories", "Regions"):
-        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0'
+        extra_where = 'COALESCE(s."Tyre_Quantity", 0) <> 0'
     src = build_sales_source(
         schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "invoice_date"],
         boundary=d_from, alias="s", extra_where=extra_where
