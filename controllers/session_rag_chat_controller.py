@@ -1688,23 +1688,23 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      LIMIT 10
 
    - Multi-year Historical Trend (ONLY when explicitly requested):
-     SELECT da.CAL_YEAR, da."REP_MONTH", SUM(fact."invoice_value") AS total_sales
+     SELECT da."FIN_YEAR", da."REP_MONTH", SUM(fact."ndp_value") AS total_sales
      FROM (
-       SELECT "dealer_code", "distribution_channel", "invoice_date", "indicator_cancel", "invoice_value"
+       SELECT "dealer_code", "distribution_channel", "invoice_date", "indicator_cancel", "ndp_value"
        FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR"
-       WHERE "distribution_channel" = '10'
-         AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
+       WHERE "distribution_channel" IN ('10', '50') AND "SPART" IN ('10', '20')
+         AND COALESCE("indicator_cancel", '') <> 'X'
        UNION ALL
-       SELECT "dealer_code", "distribution_channel", "invoice_date", "indicator_cancel", "invoice_value"
+       SELECT "dealer_code", "distribution_channel", "invoice_date", "indicator_cancel", "ndp_value"
        FROM "SAP_S4"."ZPVF_SD_SalesHistory_01_TR"
-       WHERE "distribution_channel" = '10'
-         AND ("indicator_cancel" IS NULL OR "indicator_cancel" NOT IN ('X', 'Y', '1'))
+       WHERE "distribution_channel" IN ('10', '50') AND "SPART" IN ('10', '20')
+         AND COALESCE("indicator_cancel", '') <> 'X'
      ) AS fact
-     LEFT JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm ON TRIM(LEADING '0' FROM cm."KUNNR") = TRIM(LEADING '0' FROM fact."dealer_code")
+     INNER JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(cm."KUNNR", '0') = LTRIM(fact."dealer_code", '0')
      JOIN "SAP_S4"."ZITR_DayAttribute_01_TR" da ON fact."invoice_date" = da."Date_"
-     WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-     GROUP BY da.CAL_YEAR, da."REP_MONTH"
-     ORDER BY da.CAL_YEAR, da."REP_MONTH"
+     WHERE COALESCE(cm."KLABC", '') <> 'X'
+     GROUP BY da."FIN_YEAR", da."REP_MONTH"
+     ORDER BY da."FIN_YEAR", da."REP_MONTH"
 
    - Top N Per Month / Category (e.g. Top 2 Dealers Month-wise):
      NEVER use 'LIMIT 2 BY month' (ClickHouse syntax invalid in SAP HANA).
@@ -1715,7 +1715,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
          COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code") AS dealer_name,
          fact."dealer_code" AS dealer_code,
          SUM(fact."Tyre_Quantity") AS total_quantity,
-         SUM(fact."invoice_value") AS total_sales,
+         SUM(fact."ndp_value") AS total_sales,
          ROW_NUMBER() OVER (PARTITION BY da."REP_MONTH" ORDER BY SUM(fact."Tyre_Quantity") DESC) AS rn
        FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" fact
        JOIN "SAP_S4"."ZIVR_SKUMaster_01_TR" sk ON fact."SKU" = sk.MATNR
@@ -1969,19 +1969,169 @@ def _unknown_column_hint(error_msg, col_to_tables):
             f"KEY if needed.")
 
 
+_SAP_HANA_EXACT_COLS = {
+    "ZIVF_CustomerMaster_01_MD": [
+        "KUNNR", "VTWEG", "COUNC", "KTOKD", "KDGRP", "BRAN1", "VKBUR", "BZIRK", "ERDAT",
+        "LEGAL_FLAG", "STATS", "DMBTR_SAS", "EXPOSURE", "OUTSTAND", "UPDATED_DT", "KUKLA",
+        "DLR_CNT", "SUR_FLG", "BNAME", "GFORM", "DLR_CATG", "AI_FLG", "CLM_FLG", "BAHNE",
+        "BAHNS", "BAHNE_K", "BAHNSK", "L3M_NOBILL", "L2M_NOBILL", "LM_NOBILL", "ATTRATION",
+        "CLUB_CATG", "CLUB_CATG_CURR", "SAS_CURR", "SALE_TOT", "SALE_AVG", "PSTLZ",
+        "DIST_ID", "LONG_1", "LAND_1", "KLABC", "ACTIVE_CM", "REV_STATUS", "REGIO",
+        "ACTIVE_FIN", "BILL_STATUS", "J_1IPANNO", "J_1ICSTNO", "OTR_CATG", "APP_SYNC",
+        "APP_SYNC_DT", "GRP_KUNNR", "LS_BILL_DT", "FS_BILL_DT", "DLR_LF_YR", "DLR_LF_MN",
+        "CH_TYPE", "BRAND_SHOP", "T_TYPE", "VWERK", "OPEN_SAS", "DOWN_GRD", "NAME1",
+    ],
+    "ZIVR_SKUMaster_01_TR": [
+        "MATNR", "CAT_CODE", "MTART", "MATKL", "CATG", "DB_CATG", "PREM_STATUS", "MAIN_SKU",
+        "NEW_STATUS", "STATUS", "RIM_SIZE", "BRAND", "SUB_BRAND", "TT_TYPE", "ASPECT_RAT",
+        "LOAD_INDEX", "PLY_RATING", "PARENT_SKU", "ACTIVE", "POWER_SKU", "COMP_CODE",
+        "MATL_TYPE", "PAT_CODE", "PROD_TITLE", "DIAMETER", "CONSTUCTION", "NOM_SAC_WIDHT",
+        "FIR_TYPE", "CATG_STATUS", "UPDATED_BY", "ERDAT", "UPDATED_DT", "TYRE_TYPE",
+        "BULD_TYPE", "CONST_SKU", "SO_FLAG", "MAKTX", "TYRE_TP", "ZSIZE_CD", "ZVARIANT",
+        "ROLL_WEIGHT", "SET_BILL", "PROD_TITLE_RET", "PLYRATE", "TB_TYPE", "PLAN_FLAG",
+        "WARRNTY_FLAG", "OTH_FLAG", "SET_FLAG", "MKTG_CATG", "PROF_CLASS_10", "SALE_QTY",
+        "PROF_CLASS_20", "PROF_CLASS_50", "PROF_CLASS_DM", "PROF_CLASS_AL", "CO_FLH",
+        "SP_CATG", "CAT_CODE_OLD", "STEN_LEN_SKU", "TYRE_MATNR", "STEUC", "NTGEW", "SKU_UNIT",
+    ],
+    "ZIVF_CategoryMaster_01_TR": [
+        "MANDT", "CAT_CODE", "CAT_DESC", "SEQ_NO", "MATNR", "SHORT_DESC", "AVG_FLAG",
+        "MATNR_VIK", "TGT_CATG", "STEN_LEN", "TTF_RATIO",
+    ],
+    "ZITR_DayAttribute_01_TR": [
+        "WEEK", "YMONTH", "QTR", "FIN_YEAR", "CAL_YEAR", "HOLD_FLG", "ZDAY_NO", "WRK_DAY",
+        "ZCNT", "ZDAY_NM", "REP_MONTH", "REP_QTR", "REP_WEEK", "REP_MN_NM", "Date_",
+    ],
+    "ZIVF_TerritoryMaster_01_TR": [
+        "BZIRK", "NAME", "WERKS", "AREA", "REGIO", "ERNAME", "USER_ID", "CURR_EMPNO",
+        "CELL", "TERR_TYPE", "EMAIL_ID", "TERR_POSITION", "P_USER", "SAP_ID", "PLAN_STATUS",
+        "AREA_SEQ", "TERR_CAT", "ESL_LVL1_ID", "ESL_LVL2_ID", "ESL_LVL3_ID", "TERR_SCOPE",
+        "SO_NAME", "SO_DESIG", "UPDATION_DT", "DLR_CNT", "STATUS", "GUID", "SEGM",
+        "P_ZONE", "KUNNR", "SE_TERR", "PERNR", "PERNR_DT", "RR_PER",
+    ],
+    "ZPVF_SD_SalesHistory_01_TR": [
+        "distribution_channel", "company_code", "invoice_type", "plant", "invoice_number",
+        "invoice_date", "indicator_cancel", "dealer_code", "ship_to_party", "SKU", "batch",
+        "volume", "ndp_value", "old_code", "total_discount", "FKART", "gst", "BILL_TYPE",
+        "invoice_value", "ACTIVITY", "taxable_value", "Tyre_Quantity", "LAND1",
+    ],
+    "ZPVF_SD_CurrentSales_01_TR": [
+        "distribution_channel", "company_code", "invoice_type", "plant", "invoice_number",
+        "invoice_date", "indicator_cancel", "dealer_code", "ship_to_party", "SKU", "batch",
+        "volume", "ndp_value", "old_code", "total_discount", "gst", "invoice_value",
+        "taxable_value", "FKART", "BILL_TYPE", "ACTIVITY", "Tyre_Quantity", "LAND1",
+    ],
+    "ZIVF_ZoneMaster_01_TR": [
+        "P_ZONE", "NAME", "EMAIL_ID", "CELL", "USER_ID", "EMPNO", "HR_ZONE",
+    ],
+    "ZIVF_RegionMaster_MD_01": [
+        "region_code", "region_name", "region_employee_number", "SmtpAddr",
+        "person_responsible", "zone_code", "region_user_id", "mobile_number", "email_id",
+    ],
+    "ZPVF_SD_CancelledSalesInvoice_01_TR": [
+        "distribution_channel", "company_code", "invoice_type", "plant", "invoice_number",
+        "invoice_date", "indicator_cancel", "dealer_code", "ship_to_party", "SKU", "batch",
+        "volume", "ndp_value", "old_code", "total_discount", "gst", "invoice_value",
+        "taxable_value", "FKART", "BILL_TYPE", "ACTIVITY", "Tyre_Quantity",
+    ],
+    "ZIVF_SD_Sales_Plan_Target_01_TR": [
+        "TERR_CODE", "YMONTH", "MATNR", "T_TYPE", "MAT_TYPE", "ORG_PLAN", "REV_PLAN",
+        "OLD_PLAN", "AREA_PLAN", "REG_PLAN", "DELAER_FORE", "HO_PLAN", "AREA_CODE",
+        "CLASS", "INS_DT", "INS_TM", "UNAME", "CAT_CODE", "REV_PLAN_VAL", "PLAN_VALUE",
+        "CAT_VALUE", "AREA_SEQ", "LYSM_SALE", "PM_SALE", "AVG_SALE", "PM_SALE_1",
+        "AVG_SALE_VAL", "PLAN_HO", "PLAN_HO_VAL", "REG_CODE", "COMP_CODE", "AVG_FINAL",
+        "STAR_PLAN", "POWER_SKU", "ECO_TYPE", "PREM_STATUS", "INCH", "DEALER_CNT",
+        "SAS_VAL", "OUTSTD", "EXPOSURE",
+    ],
+}
+
+_SAP_HANA_EXACT_LOOKUP = {
+    view: {c.lower(): c for c in cols}
+    for view, cols in _SAP_HANA_EXACT_COLS.items()
+}
+
+_SAP_HANA_VIEW_LOWER = {v.lower(): v for v in _SAP_HANA_EXACT_COLS}
+
+_SAP_HANA_COL_TYPOS = {
+    "construction": "CONSTUCTION",
+    "dealer_fore": "DELAER_FORE",
+    "warranty_flag": "WARRNTY_FLAG",
+    "build_type": "BULD_TYPE",
+}
+
+_SQL_KEYWORDS_SKIP = {
+    "WHERE", "ON", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "JOIN", "GROUP",
+    "ORDER", "HAVING", "UNION", "SET", "SELECT", "FROM", "AS", "AND", "OR", "LIMIT",
+}
+
+
+def _extract_hana_alias_map(sql: str) -> dict:
+    alias_map = {}
+    if not sql:
+        return alias_map
+    pat = re.compile(
+        r'(?:FROM|JOIN)\s+(?:"?SAP_S4"?\.)?"?([A-Za-z0-9_]+)"?(?:\s+(?:AS\s+)?([A-Za-z_][A-Za-z0-9_]*))?',
+        re.IGNORECASE,
+    )
+    for m in pat.finditer(sql):
+        raw_view, raw_alias = m.group(1), m.group(2)
+        view_name = _SAP_HANA_VIEW_LOWER.get((raw_view or "").lower())
+        if not view_name:
+            continue
+        if raw_alias and raw_alias.upper() not in _SQL_KEYWORDS_SKIP:
+            alias_map[raw_alias] = view_name
+            alias_map[raw_alias.lower()] = view_name
+    return alias_map
+
+
+def _auto_fix_hana_sql_columns(sql: str) -> str:
+    """Deterministically normalize SAP HANA aliased column casing & common SAP view typos."""
+    if not sql:
+        return sql
+    alias_map = _extract_hana_alias_map(sql)
+    if not alias_map:
+        return sql
+
+    # Preserve single-quoted string literals while rewriting identifiers
+    literals = []
+
+    def _mask_lit(m):
+        literals.append(m.group(0))
+        return f"__SQL_LIT_{len(literals) - 1}__"
+
+    masked = re.sub(r"'(?:''|[^'])*'", _mask_lit, sql)
+
+    def _fix_ref(m):
+        alias, col = m.group(1), m.group(2)
+        view_name = alias_map.get(alias) or alias_map.get(alias.lower())
+        if not view_name:
+            return m.group(0)
+        lookup = _SAP_HANA_EXACT_LOOKUP[view_name]
+        clow = col.lower()
+        typo_target = _SAP_HANA_COL_TYPOS.get(clow)
+        if typo_target and typo_target.lower() in lookup:
+            exact = lookup[typo_target.lower()]
+            return f'{alias}."{exact}"'
+        if clow in lookup:
+            exact = lookup[clow]
+            return f'{alias}."{exact}"'
+        return m.group(0)
+
+    masked = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*"([^"]+)"', _fix_ref, masked)
+    masked = re.sub(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b', _fix_ref, masked)
+
+    for idx, lit in enumerate(literals):
+        masked = masked.replace(f"__SQL_LIT_{idx}__", lit)
+    return masked
+
+
 def _validate_column_refs(sql, table_cols):
     """Statically check a generated SQL string for column references that point
-    at the WRONG base table (the cause of MySQL 1054). Returns a de-duplicated
-    list of (qualifier, column) violations.
-
-    Only references whose qualifier is a KNOWN BASE TABLE are checked. CTE names
-    and short aliases (wd, cs, i, d, ...) are NOT base tables, so references like
-    `wd`.`dealer` are correctly ignored — we cannot and should not validate
-    derived columns."""
-    if not sql or not table_cols:
+    at the WRONG base table (the cause of MySQL 1054 / HANA invalid column).
+    Returns a de-duplicated list of (qualifier, column) violations."""
+    if not sql:
         return []
-    lower_cols = {t: {c.lower() for c in cols} for t, cols in table_cols.items()}
-    base_tables = set(table_cols.keys())
+    lower_cols = {t: {c.lower() for c in cols} for t, cols in (table_cols or {}).items()}
+    base_tables = set(lower_cols.keys())
     violations = {}
 
     # Backticked  `table`.`column`
@@ -1995,6 +2145,16 @@ def _validate_column_refs(sql, table_cols):
         q, c = m.group(1), m.group(2)
         if q in base_tables and c.lower() not in lower_cols[q]:
             violations[(q, c)] = True
+
+    # SAP HANA aliased base-view references ("alias"."col" or alias.col)
+    alias_map = _extract_hana_alias_map(sql)
+    if alias_map:
+        masked = re.sub(r"'(?:''|[^'])*'", "''", sql)
+        for m in re.finditer(r'\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*"?([A-Za-z_][A-Za-z0-9_]*)"?', masked):
+            alias, c = m.group(1), m.group(2)
+            view_name = alias_map.get(alias) or alias_map.get(alias.lower())
+            if view_name and c.lower() not in _SAP_HANA_EXACT_LOOKUP[view_name]:
+                violations[(view_name, c)] = True
 
     return list(violations.keys())
 # ─────────────────────────────────────────────
@@ -3087,6 +3247,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 churn_ans, churn_follow_ups = churn_res
                 churn_sql = ""
                 churn_vis = []
+            if churn_sql:
+                print(f"[SQL_GEN] db: SAP_S4 | sql: {churn_sql}", flush=True)
             _advance_turn(session_id)
             actual_visit = _save_history(
                 get_connection_func,
@@ -3326,19 +3488,19 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "1. TARGET-ONLY QUERIES (NO ACTUAL SALES REQUESTED):\n"
                 "   - If the user asks for target, sales plan, target revenue, or plan value:\n"
                 "     DO NOT create an actual_sales CTE! Query ONLY 'ZIVF_SD_Sales_Plan_Target_01_TR' directly:\n"
-                "     * Target Sales Value (Standard / Revised): SELECT SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)) AS target_sales_value FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE CAST(tgt.YMONTH AS VARCHAR) = '202607';\n"
-                "     * Target Sales Qty (Standard / Revised): SELECT SUM(COALESCE(NULLIF(tgt.REV_PLAN, 0), tgt.ORG_PLAN, 0)) AS target_sales_qty FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE CAST(tgt.YMONTH AS VARCHAR) = '202607';\n"
-                "     * ONLY IF user explicitly asks for Original Plan: SUM(tgt.PLAN_VALUE), SUM(tgt.ORG_PLAN).\n"
+                "     * Standard Target / Plan Value: SELECT COALESCE(SUM(COALESCE(tgt.PLAN_VALUE, 0)), 0) AS target_sales_value FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE CAST(tgt.YMONTH AS VARCHAR) = '202607';\n"
+                "     * Standard Target / Plan Qty: SELECT COALESCE(SUM(COALESCE(tgt.ORG_PLAN, 0)), 0) AS target_sales_qty FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE CAST(tgt.YMONTH AS VARCHAR) = '202607';\n"
+                "     * ONLY IF user explicitly mentions 'revised' (e.g. 'Revised Plan', 'Revised Target'): SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)), SUM(COALESCE(NULLIF(tgt.REV_PLAN, 0), tgt.ORG_PLAN, 0)).\n"
                 "2. TARGET VS ACTUAL COMPARISON & ACHIEVEMENT QUERIES:\n"
                 "   - In Domestic Sales Achievement, Actual Sales Value is ALWAYS fact.\"ndp_value\" (Net Distributor Price), NOT gross invoice_value!\n"
-                "   - Target is SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)).\n"
+                "   - Standard Target is SUM(COALESCE(tgt.PLAN_VALUE, 0)) (use REV_PLAN_VAL ONLY if user explicitly asks for 'revised').\n"
                 "   - % Achievement = (actual_ndp_value / NULLIF(target_value, 0)) * 100.\n"
                 "   - For overall comparison without GROUP BY, use scalar subqueries on FROM DUMMY:\n"
                 "     SELECT\n"
                 "       (SELECT COALESCE(SUM(fact.\"ndp_value\"), 0) FROM \"SAP_S4\".\"ZPVF_SD_SalesHistory_01_TR\" fact INNER JOIN \"SAP_S4\".\"ZIVF_CustomerMaster_01_MD\" cm ON LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.\"KUNNR\", '0') WHERE fact.\"distribution_channel\" = '10' AND COALESCE(fact.\"indicator_cancel\", '') <> 'X' AND COALESCE(cm.\"KLABC\", '') <> 'X' AND ...) AS actual_sales_value,\n"
                 "       (SELECT COALESCE(SUM(fact.\"Tyre_Quantity\"), 0) FROM \"SAP_S4\".\"ZPVF_SD_SalesHistory_01_TR\" fact INNER JOIN \"SAP_S4\".\"ZIVF_CustomerMaster_01_MD\" cm ON LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.\"KUNNR\", '0') WHERE fact.\"distribution_channel\" = '10' AND COALESCE(fact.\"indicator_cancel\", '') <> 'X' AND COALESCE(cm.\"KLABC\", '') <> 'X' AND ...) AS actual_sales_qty,\n"
-                "       (SELECT COALESCE(SUM(COALESCE(NULLIF(tgt.REV_PLAN_VAL, 0), tgt.PLAN_VALUE, 0)), 0) FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE ...) AS target_sales_value,\n"
-                "       (SELECT COALESCE(SUM(COALESCE(NULLIF(tgt.REV_PLAN, 0), tgt.ORG_PLAN, 0)), 0) FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE ...) AS target_sales_qty\n"
+                "       (SELECT COALESCE(SUM(COALESCE(tgt.PLAN_VALUE, 0)), 0) FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE ...) AS target_sales_value,\n"
+                "       (SELECT COALESCE(SUM(COALESCE(tgt.ORG_PLAN, 0)), 0) FROM \"SAP_S4\".\"ZIVF_SD_Sales_Plan_Target_01_TR\" tgt WHERE ...) AS target_sales_qty\n"
                 "     FROM DUMMY;\n"
                 "   - For grouped comparisons (by Zone, Region, Territory), ALWAYS use FULL OUTER JOIN with target_plans as primary:\n"
                 "     FROM target_plans t FULL OUTER JOIN actual_sales a ON t.zone_name = a.zone_name\n"
@@ -3346,7 +3508,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "     CRITICAL: DO NOT return 'Unknown' or 'UNK' zones! Always filter: zm.NAME IS NOT NULL AND UPPER(TRIM(zm.NAME)) NOT LIKE '%UNKNOWN%'. Only report official corporate zones (NORTH, WEST, CENTRAL, EAST, SOUTH, SOUTH - II, NEPAL).\n"
                 "3. TARGET VIEW 'ZIVF_SD_Sales_Plan_Target_01_TR' RULES:\n"
                 "   - Target view ALREADY has 'YMONTH' directly on the view! NEVER join 'ZITR_DayAttribute_01_TR' to the target view (Cartesian blow-up)!\n"
-                "   - In YMONTH filter: CAST(tgt.YMONTH AS VARCHAR) = '202607'.\n"
+                "   - In YMONTH filter: for a single month use CAST(tgt.YMONTH AS VARCHAR) = '202607'. For a Financial Year (e.g. 'FY 2026', '2026'), NEVER use LIKE '2026%' (that is Jan-Dec calendar year!). ALWAYS use: CAST(tgt.YMONTH AS VARCHAR) IN (SELECT DISTINCT CAST(\"REP_MONTH\" AS VARCHAR) FROM \"SAP_S4\".\"ZITR_DayAttribute_01_TR\" WHERE \"FIN_YEAR\" = '2026').\n"
                 "4. 2026 ACTUAL SALES FACT VIEW:\n"
                 "   - Note: Recent/rolling-month invoices (e.g. 2026-04 onwards) exist in 'ZPVF_SD_CurrentSales_01_TR'. For historical periods use 'ZPVF_SD_SalesHistory_01_TR'. If querying 2026 actual sales and unsure, combine with UNION ALL.\n"
                 "5. TARGET VS ACTUAL GRAIN & FILTER RULES:\n"
@@ -3436,6 +3598,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 cand_sql = (sql_json or {}).get("sql", "") if isinstance(sql_json, dict) else ""
                 if not cand_sql:
                     break
+                cand_sql = _auto_fix_hana_sql_columns(cand_sql)
+                sql_json["sql"] = cand_sql
                 violations = _validate_column_refs(cand_sql, table_cols_map)
                 if not violations:
                     break
@@ -3560,6 +3724,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         run_query,
                                         flags=re.IGNORECASE
                                     )
+                                run_query = _auto_fix_hana_sql_columns(run_query)
 
                                 # Automatic Column Casing & Quoting for SAP S/4HANA (Strictly case-sensitive CDS views)
                                 # Map all lowercase and mixed-case columns to exact double-quoted identifiers
@@ -4547,13 +4712,20 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 f"SQL:\n{sql_query}\n\n{db_engine} error:\n{ex}\n\n"
                             )
                             if is_hana:
+                                used_views = sorted(set(_extract_hana_alias_map(sql_query).values()))
+                                exact_cols_hint = ""
+                                if used_views:
+                                    exact_cols_hint = "Exact case-sensitive columns for views used in this SQL:\n" + "\n".join(
+                                        f"- {v}: {', '.join(_SAP_HANA_EXACT_COLS[v])}" for v in used_views if v in _SAP_HANA_EXACT_COLS
+                                    ) + "\n\n"
                                 repair_user += (
                                     "Common fixes for SAP HANA:\n"
-                                    "- For current period / MTD questions, query directly from \"SAP_S4\".\"ZPVF_SD_CurrentSales_01_TR\". For general / historical questions, query \"SAP_S4\".\"ZPVF_SD_SalesHistory_01_TR\".\n"
-                                    "- Fact view columns are case-sensitive and must be double-quoted: fact.\"dealer_code\", fact.\"invoice_value\", fact.\"Tyre_Quantity\", fact.\"distribution_channel\".\n"
-                                    "- Customer master: For rankings (Top/Worst N), ALWAYS use JOIN (INNER JOIN) on \"SAP_S4\".\"ZIVF_CustomerMaster_01_MD\" cm ON (fact.\"dealer_code\" = cm.KUNNR OR LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.KUNNR, '0')) and select COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact.\"dealer_code\") AS customer_name. NEVER allow cm.KUNNR IS NULL in ranking queries.\n"
-                                    "- Filter fact.\"distribution_channel\" = '10' ONLY IF explicitly requested by the user.\n"
-                                    "- Do NOT join 'ZPVF_SD_CancelledSalesInvoice_01_TR'. Use: AND (fact.\"indicator_cancel\" IS NULL OR fact.\"indicator_cancel\" NOT IN ('X', 'Y', '1')).\n\n"
+                                    "- Combine ZPVF_SD_SalesHistory_01_TR (< boundary_date) and ZPVF_SD_CurrentSales_01_TR (>= boundary_date) with UNION ALL when querying full year/historical+current data.\n"
+                                    "- Fact view columns are case-sensitive and must be double-quoted: fact.\"dealer_code\", fact.\"ndp_value\" (ALWAYS use ndp_value for sales value; use invoice_value ONLY if user explicitly asks for invoice value), fact.\"Tyre_Quantity\", fact.\"distribution_channel\", fact.\"SPART\", fact.\"LAND1\".\n"
+                                    "- Use FIN_YEAR and REP_MONTH from ZITR_DayAttribute_01_TR (da.\"Date_\"), NOT CAL_YEAR.\n"
+                                    "- Customer master: ALWAYS use INNER JOIN on \"SAP_S4\".\"ZIVF_CustomerMaster_01_MD\" cm ON LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.\"KUNNR\", '0') with COALESCE(cm.\"KLABC\", '') <> 'X'.\n"
+                                    "- Mandatory standard filters: fact.\"distribution_channel\" IN ('10', '50') AND fact.\"SPART\" IN ('10', '20') AND COALESCE(fact.\"indicator_cancel\", '') <> 'X'.\n\n"
+                                    + exact_cols_hint
                                 )
                             else:
                                 repair_user += (
@@ -4946,7 +5118,18 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
             "session_id": session_id
         }
         visualizations = [csv_vis]
-        clean_answer = f"Total {total_sql_count:,} records found matching your query. The complete dataset is available for download as a CSV file below."
+        _is_explanatory_q = bool(re.search(
+            r'\b(why|how|reason|cause|bottleneck|explain|impact|what happened|recommend|action|trend|compare|analysis|analyze)\b',
+            question or "",
+            re.IGNORECASE,
+        ))
+        if _is_explanatory_q and clean_answer and clean_answer.strip():
+            clean_answer = (
+                f"{clean_answer.rstrip()}\n\n"
+                f"*Total {total_sql_count:,} records found — full dataset is available for download as CSV below.*"
+            )
+        else:
+            clean_answer = f"Total {total_sql_count:,} records found matching your query. The complete dataset is available for download as a CSV file below."
     elif canonical_churn_sql:
         # For canonical drill-down lists below threshold, show only the structured table
         visualizations = [table_vis] if table_vis else []

@@ -213,6 +213,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             status_callback("retrieving", intent="customer_churn")
         except Exception:
             pass
+    print(f"[Dealer Churn SQL] {sql}", flush=True)
     sanitize_and_execute_hana(cursor, schema, sql, tuple(params) if params else None)
     rows = cursor.fetchall()
     if not rows:
