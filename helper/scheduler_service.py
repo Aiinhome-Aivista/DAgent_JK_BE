@@ -409,6 +409,18 @@ def parse_schedule_trigger(schedule_time: str, frequency: str = "daily"):
                 return IntervalTrigger(minutes=val, start_date=start_dt)
             return IntervalTrigger(hours=val, start_date=start_dt)
         return CronTrigger(hour=hour, minute=minute)
+    elif freq.startswith("times_"):
+        from apscheduler.triggers.combining import OrTrigger
+        triggers = []
+        for t_str in freq[6:].split(","):
+            t_str = t_str.strip()
+            if ":" in t_str:
+                try:
+                    th, tm = [int(x) for x in t_str.split(":")[:2]]
+                    triggers.append(CronTrigger(hour=th, minute=tm))
+                except Exception:
+                    pass
+        return OrTrigger(triggers) if triggers else CronTrigger(hour=hour, minute=minute)
     else:
         return CronTrigger(hour=hour, minute=minute)
 
@@ -514,6 +526,21 @@ def get_next_run_time(schedule_time: str = None, frequency: str = "daily"):
                         cand = (now + timedelta(days=day_offset)).replace(hour=hr, minute=m, second=0, microsecond=0)
                         if cand > now:
                             return cand.strftime("%Y-%m-%d %H:%M:%S")
+            elif freq.startswith("times_"):
+                cands = []
+                for t_str in freq[6:].split(","):
+                    t_str = t_str.strip()
+                    if ":" in t_str:
+                        try:
+                            th, tm = [int(x) for x in t_str.split(":")[:2]]
+                            for day_offset in range(2):
+                                cand = (now + timedelta(days=day_offset)).replace(hour=th, minute=tm, second=0, microsecond=0)
+                                if cand > now:
+                                    cands.append(cand)
+                        except Exception:
+                            pass
+                if cands:
+                    return min(cands).strftime("%Y-%m-%d %H:%M:%S")
             elif freq == "hourly":
                 cand = now.replace(minute=m, second=0, microsecond=0)
                 if cand <= now:
@@ -529,6 +556,21 @@ def get_next_run_time(schedule_time: str = None, frequency: str = "daily"):
                     while cand <= now:
                         cand += step
                     return cand.strftime("%Y-%m-%d %H:%M:%S")
+            elif freq.startswith("times_"):
+                cands = []
+                for t_str in freq[6:].split(","):
+                    t_str = t_str.strip()
+                    if ":" in t_str:
+                        try:
+                            th, tm = [int(x) for x in t_str.split(":")[:2]]
+                            for day_offset in range(2):
+                                cand = (now + timedelta(days=day_offset)).replace(hour=th, minute=tm, second=0, microsecond=0)
+                                if cand > now:
+                                    cands.append(cand)
+                        except Exception:
+                            pass
+                if cands:
+                    return min(cands).strftime("%Y-%m-%d %H:%M:%S")
             elif freq in ("twice_daily", "2_times_daily"):
                 candidates = [
                     now.replace(hour=h, minute=m, second=0, microsecond=0),
@@ -537,6 +579,21 @@ def get_next_run_time(schedule_time: str = None, frequency: str = "daily"):
                 for cand in sorted(candidates):
                     if cand > now:
                         return cand.strftime("%Y-%m-%d %H:%M:%S")
+            elif freq.startswith("times_"):
+                cands = []
+                for t_str in freq[6:].split(","):
+                    t_str = t_str.strip()
+                    if ":" in t_str:
+                        try:
+                            th, tm = [int(x) for x in t_str.split(":")[:2]]
+                            for day_offset in range(2):
+                                cand = (now + timedelta(days=day_offset)).replace(hour=th, minute=tm, second=0, microsecond=0)
+                                if cand > now:
+                                    cands.append(cand)
+                        except Exception:
+                            pass
+                if cands:
+                    return min(cands).strftime("%Y-%m-%d %H:%M:%S")
                 return (min(candidates) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
             else:
                 candidate = now.replace(hour=h, minute=m, second=0, microsecond=0)
