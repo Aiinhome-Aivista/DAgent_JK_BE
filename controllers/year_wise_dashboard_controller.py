@@ -577,7 +577,7 @@ def _build_sales_filter_query(cursor, is_hana, schema, user_db, zone=None, regio
 
         if valid_years:
             ph = ", ".join(["?"] * len(valid_years))
-            where_clauses.append(f'YEAR(s."invoice_date") IN ({ph})')
+            where_clauses.append(f'CAST(da."FIN_YEAR" AS INT) IN ({ph})')
             params.extend(valid_years)
 
         if valid_months:
@@ -585,7 +585,10 @@ def _build_sales_filter_query(cursor, is_hana, schema, user_db, zone=None, regio
             where_clauses.append(f'MONTH(s."invoice_date") IN ({ph})')
             params.extend(valid_months)
 
-        join_lines = [f"FROM ({sales_source}) s"]
+        join_lines = [
+            f"FROM ({sales_source}) s",
+            f'INNER JOIN "{schema}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"'
+        ]
         need_cm = bool(cust_val or region_val or zone_val)
         need_tm = bool(region_val or zone_val)
 
@@ -944,7 +947,8 @@ def _year_wise_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN') AS REGION_CODE,
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN') AS CUSTOMER_TYPE,
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER) AS SALES_YEAR,
+                -- Use FIN_YEAR (April-March) instead of calendar year from REP_MONTH so Jan-Mar map to the right FY
+                CAST(da."FIN_YEAR" AS INTEGER) AS SALES_YEAR,
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER) AS MONTH_NO,
                 ROUND(SUM(a.V), 2) AS TOTAL_SALES
             FROM (
@@ -964,7 +968,7 @@ def _year_wise_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN'),
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER),
+                CAST(da."FIN_YEAR" AS INTEGER),
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER)
         """
         cursor.execute(sql)
