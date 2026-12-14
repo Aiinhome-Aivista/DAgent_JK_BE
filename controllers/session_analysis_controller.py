@@ -2470,7 +2470,9 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     {cust_join}
                     INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE', 'CAT_CODE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
                     INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
+                    -- Remove Non-Tyre SKUs: only Material Codes starting with '1'
                     WHERE cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
+                      AND TRIM(s."SKU") LIKE '1%'
                     GROUP BY cat."CAT_DESC", COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
                 ),
                 CatTotals AS (
