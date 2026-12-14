@@ -186,7 +186,8 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     # Fact rows of the window (CurrentSales only, as before). Materials counts only lines with tyre quantity.
     extra_where = active_dealer_cond(schema, "s")
     if dimension == "Materials":
-        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0'
+        # Remove Non-Tyre SKUs: only Material Codes starting with '1' and Tyre_YN = 'Yes'
+        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
     src = build_sales_source(
         schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value"],
         boundary=d_from, alias="s", extra_where=extra_where
@@ -229,7 +230,7 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     else:  # Materials
         entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
         joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
-        extra_filter = f'AND {tyre}'
+        extra_filter = ""
 
     sql = f"""
         SELECT
@@ -396,6 +397,9 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
     extra_where = ""
     if dimension in ("Customers", "Dealers", "Territories", "Regions"):
         extra_where = 'COALESCE(s."Tyre_Quantity", 0) <> 0'
+    elif dimension == "Materials":
+        # Remove Non-Tyre SKUs: only Material Codes starting with '1' and Tyre_YN = 'Yes'
+        extra_where = 'COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
     src = build_sales_source(
         schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "invoice_date"],
         boundary=d_from, alias="s", extra_where=extra_where
@@ -437,7 +441,7 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
     else:
         entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
         joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
-        extra_filter = f'AND {tyre}'
+        extra_filter = ""
 
     sql = f"""
         SELECT
