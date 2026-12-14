@@ -2979,7 +2979,14 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         # Materialize distinct YYYYMM once in Python so target queries do not re-scan sales_source 6 times
         tgt_period_filter = ''
         try:
-            cur.execute(f'SELECT DISTINCT TO_VARCHAR(s."invoice_date", \'YYYYMM\') FROM {sales_source} s WHERE s."invoice_date" IS NOT NULL')
+            # Use REP_MONTH from ZITR_DayAttribute_01_TR so 2026-03-31 maps to '202604' (FY 2026), not '202603'
+            cur.execute(f'''
+                SELECT DISTINCT CAST(da."REP_MONTH" AS VARCHAR)
+                FROM {sales_source} s
+                INNER JOIN "{schema}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                WHERE s."invoice_date" IS NOT NULL
+                  AND da."REP_MONTH" IS NOT NULL
+            ''')
             ym_vals = [str(r[0]).strip() for r in cur.fetchall() if r and r[0]]
             if ym_vals:
                 ym_in = ", ".join(f"'{ym}'" for ym in sorted(ym_vals))
