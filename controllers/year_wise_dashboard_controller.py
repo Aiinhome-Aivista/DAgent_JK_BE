@@ -1321,7 +1321,7 @@ def get_year_wise_sales_controller(get_db_connection):
         )
 
         month_expr = f"MONTH({date_col})"
-        year_expr = f"YEAR({date_col})"
+        year_expr = 'CAST(da."FIN_YEAR" AS INT)' if is_hana else f"YEAR({date_col})"
 
         case_month_expr = f"""
             CASE {month_expr}
