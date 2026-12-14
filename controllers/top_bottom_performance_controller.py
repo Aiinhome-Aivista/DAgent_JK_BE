@@ -241,7 +241,6 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         WHERE 1 = 1
           {extra_filter}
         GROUP BY {entity_expr}
-        HAVING SUM(a.V) > 0
         ORDER BY 2 DESC
     """
 
