@@ -621,7 +621,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
             SELECT
                 zm."P_ZONE" AS ZONE_CODE,
                 COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE") AS ZONE_NAME,
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER) AS SALES_YEAR,
+                CAST(da."FIN_YEAR" AS INTEGER) AS SALES_YEAR,
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER) AS MONTH_NO,
                 COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
@@ -648,7 +648,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
             GROUP BY
                 zm."P_ZONE",
                 COALESCE(NULLIF(TRIM(zm."NAME"), ''), zm."P_ZONE"),
-                CAST(SUBSTRING(da."REP_MONTH", 1, 4) AS INTEGER),
+                CAST(da."FIN_YEAR" AS INTEGER),
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER),
                 COALESCE({construction_case}, 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
