@@ -4921,6 +4921,15 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     "subtext": f"Inactive in {yr_num}",
                 }
 
+        # Lifetime Total Sales Revenue should be strictly FY 2020 to current FY (exclude Jan-Mar 2020 / FY 2019)
+        fy_2020_plus_rev = round(sum(v for k, v in fin_year_rev.items() if k >= 2020), 2)
+        if fy_2020_plus_rev > 0:
+            base_metrics["metric_1"] = {
+                "label": "Total Sales Revenue",
+                "value": f"₹{fy_2020_plus_rev:,.2f} Cr",
+                "subtext": f"Lifetime revenue (FY 2020-{max(all_yrs) if all_yrs else 2026})"
+            }
+
         for yr in all_yrs:
             # A. Full Financial Year Permutation (geo_all_all_all_filter_{yr}_all_none_none_v2)
             fy_cal_pairs = [(yr if m >= 4 else yr + 1, m) for m in range(1, 13)]
