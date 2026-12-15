@@ -684,7 +684,7 @@ def get_top_bottom_performance_controller(get_db_connection):
 
             for candidate_dim in dim_query_order:
                 cur.execute("""
-                    SELECT ranking_type, rank_no, entity_name, sales_value
+                    SELECT ranking_type, rank_no, entity_name, sales_value, tyre_quantity
                     FROM `dashboard_top_bottom_performance`
                     WHERE session_id = %s AND dimension = %s AND days_window = %s
                     ORDER BY rank_no ASC
