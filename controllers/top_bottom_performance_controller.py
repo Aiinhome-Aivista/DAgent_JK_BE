@@ -261,11 +261,11 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or 0.0)
         clean_rows.append({"name": name, "sales_value": round(val, 2), "tyre_quantity": round(qty, 2)})
 
-    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(clean_rows[:10])]
+    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(clean_rows[:10])]
 
     # Bottom 10: lowest positive sales ascending (rank 1 = lowest)
     bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(bottom_sorted)]
 
     return top_10, bottom_10
 
@@ -367,7 +367,7 @@ def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: 
 
     top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
     bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(bottom_sorted)]
 
     return top_10, bottom_10
 
@@ -481,7 +481,7 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
         clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
         top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
         bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
+        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(bottom_sorted)]
         out[d] = (top_10, bottom_10)
     return out
 
