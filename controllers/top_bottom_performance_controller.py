@@ -576,11 +576,11 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
                     for save_dim in dims_to_save:
                         for item in top_10:
                             records_to_insert.append((
-                                effective_session, save_dim, d, "TOP", item["rank"], item["name"], item["sales_value"]
+                                effective_session, save_dim, d, "TOP", item["rank"], item["name"], item["sales_value"], item.get("tyre_quantity", 0.0)
                             ))
                         for item in bottom_10:
                             records_to_insert.append((
-                                effective_session, save_dim, d, "BOTTOM", item["rank"], item["name"], item["sales_value"]
+                                effective_session, save_dim, d, "BOTTOM", item["rank"], item["name"], item["sales_value"], item.get("tyre_quantity", 0.0)
                             ))
                 except Exception as slice_err:
                     print(f"[Bulk Sync Top/Bottom] Error on {dim} ({d} days): {slice_err}", flush=True)
@@ -592,12 +592,17 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
         print(f"[Bulk Sync Top/Bottom] Total records collected across all slices: {len(records_to_insert)}", flush=True)
         if records_to_insert:
             m_cur = mysql_conn.cursor()
+            try:
+                m_cur.execute("ALTER TABLE `dashboard_top_bottom_performance` ADD COLUMN `tyre_quantity` DECIMAL(18, 2) NOT NULL DEFAULT 0.00 AFTER `sales_value`")
+                mysql_conn.commit()
+            except Exception:
+                pass
             # Clear old records for this session
             m_cur.execute("DELETE FROM `dashboard_top_bottom_performance` WHERE session_id = %s", (effective_session,))
             insert_sql = """
                 INSERT INTO `dashboard_top_bottom_performance`
-                (`session_id`, `dimension`, `days_window`, `ranking_type`, `rank_no`, `entity_name`, `sales_value`)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (`session_id`, `dimension`, `days_window`, `ranking_type`, `rank_no`, `entity_name`, `sales_value`, `tyre_quantity`)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """
             m_cur.executemany(insert_sql, records_to_insert)
             mysql_conn.commit()
@@ -702,7 +707,8 @@ def get_top_bottom_performance_controller(get_db_connection):
                     item = {
                         "rank": int(r.get("rank_no", 1)),
                         "name": entity_name,
-                        "sales_value": float(r.get("sales_value", 0.0))
+                        "sales_value": float(r.get("sales_value", 0.0)),
+                        "tyre_quantity": float(r.get("tyre_quantity", 0.0) or 0.0)
                     }
 
                     name_norm = entity_name.upper()
@@ -716,8 +722,8 @@ def get_top_bottom_performance_controller(get_db_connection):
                             bottom_10.append(item)
 
                 # Re-index ranks 1 to N after filtering unknown entities
-                top_10 = [{"rank": idx + 1, "name": it["name"], "sales_value": it["sales_value"]} for idx, it in enumerate(top_10[:10])]
-                bottom_10 = [{"rank": idx + 1, "name": it["name"], "sales_value": it["sales_value"]} for idx, it in enumerate(bottom_10[:10])]
+                top_10 = [{"rank": idx + 1, "name": it["name"], "sales_value": it["sales_value"], "tyre_quantity": it.get("tyre_quantity", 0.0)} for idx, it in enumerate(top_10[:10])]
+                bottom_10 = [{"rank": idx + 1, "name": it["name"], "sales_value": it["sales_value"], "tyre_quantity": it.get("tyre_quantity", 0.0)} for idx, it in enumerate(bottom_10[:10])]
 
                 if top_10 or bottom_10:
                     return jsonify({
