@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS `dashboard_category_sales` (
     `year_val` VARCHAR(20) NOT NULL DEFAULT 'ALL',
     `category_name` VARCHAR(100) NOT NULL,
     `total_sales_cr` DECIMAL(18, 2) NOT NULL DEFAULT 0.00,
+    `total_tyre_quantity` DECIMAL(18, 2) NOT NULL DEFAULT 0.00,
     `last_synced_at` DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     `created_at` DATETIME DEFAULT CURRENT_TIMESTAMP,
     INDEX `idx_session_zone` (`session_id`, `zone_code`),
@@ -60,6 +61,15 @@ def ensure_category_sales_table(conn):
             try:
                 cur.execute("ALTER TABLE `dashboard_category_sales` ADD COLUMN `region_code` VARCHAR(50) NOT NULL DEFAULT 'ALL' AFTER `zone_code`")
                 cur.execute("ALTER TABLE `dashboard_category_sales` ADD INDEX `idx_session_zone_reg` (`session_id`, `zone_code`, `region_code`)")
+            except Exception:
+                pass
+        # Check if total_tyre_quantity column exists, if not add it
+        try:
+            cur.execute("SELECT total_tyre_quantity FROM `dashboard_category_sales` LIMIT 1")
+            cur.fetchall()
+        except Exception:
+            try:
+                cur.execute("ALTER TABLE `dashboard_category_sales` ADD COLUMN `total_tyre_quantity` DECIMAL(18, 2) NOT NULL DEFAULT 0.00 AFTER `total_sales_cr`")
             except Exception:
                 pass
         # Check if year_val column exists, if not add it
@@ -157,7 +167,7 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
     try:
         cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
         cur.execute("""
-            SELECT category_name, total_sales_cr, last_synced_at
+            SELECT category_name, total_sales_cr, total_tyre_quantity, last_synced_at
             FROM `dashboard_category_sales`
             WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s
               AND category_name NOT IN ('0', '', 'Z')
@@ -175,13 +185,16 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
             if isinstance(r, dict):
                 cname = r.get("category_name")
                 cr = float(r.get("total_sales_cr") or 0.0)
+                qty = float(r.get("total_tyre_quantity") or 0.0)
             else:
                 cname = r[0]
                 cr = float(r[1] or 0.0)
+                qty = float(r[2] or 0.0)
             if cname and str(cname).strip() not in ('0', '', 'Z'):
                 res_list.append({
                     "category": str(cname).strip(),
-                    "total_sales_cr": cr
+                    "total_sales_cr": cr,
+                    "total_tyre_quantity": qty
                 })
         return {"data": res_list, "_last_synced_at": str(last_sync) if last_sync else None}
     except Exception as e:
@@ -206,18 +219,19 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
         )
         sql = """
             INSERT INTO `dashboard_category_sales`
-                (`session_id`, `zone_code`, `region_code`, `year_val`, `category_name`, `total_sales_cr`, `last_synced_at`, `created_at`)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                (`session_id`, `zone_code`, `region_code`, `year_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `last_synced_at`, `created_at`)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         batch = []
         for item in data_list:
             if isinstance(item, dict):
                 cname = str(item.get("category") or item.get("category_name") or item.get("name") or "").strip()[:100]
                 cr = float(item.get("total_sales_cr") or item.get("valCr") or item.get("sales_value") or 0.0)
+                qty = float(item.get("total_tyre_quantity") or item.get("tyre_quantity") or 0.0)
                 if cr <= 0:
                     continue
                 if cname and cname not in ('0', '', 'Z'):
-                    batch.append((str(session_id).strip(), z_code, r_code, y_code, cname, cr, ist_now, ist_now))
+                    batch.append((str(session_id).strip(), z_code, r_code, y_code, cname, cr, qty, ist_now, ist_now))
         if batch:
             cur.executemany(sql, batch)
             mysql_conn.commit()
@@ -255,16 +269,17 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
     hana_sql = f"""
     SELECT
         cat."CAT_DESC" AS "category",
-        ROUND(SUM(COALESCE(cs."NDP_VALUE", 0)) / 10000000, 2) AS "total_sales_cr"
+        ROUND(SUM(COALESCE(cs."NDP_VALUE", 0)) / 10000000, 2) AS "total_sales_cr",
+        SUM(COALESCE(cs."TYRE_QTY", 0)) AS "total_tyre_quantity"
     FROM (
-        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
+        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE", SUM(COALESCE(s."Tyre_Quantity", 0)) AS "TYRE_QTY"
         FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
         WHERE {sales_filter}
           AND s."invoice_date" < '{boundary_date}'
           {year_condition}
         GROUP BY s."DEALER_CODE", s."SKU"
         UNION ALL
-        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
+        SELECT s."DEALER_CODE", s."SKU", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE", SUM(COALESCE(s."Tyre_Quantity", 0)) AS "TYRE_QTY"
         FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
         WHERE {sales_filter}
           AND s."invoice_date" >= '{boundary_date}'

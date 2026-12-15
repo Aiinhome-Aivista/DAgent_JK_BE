@@ -189,12 +189,12 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         # Remove Non-Tyre SKUs: only Material Codes starting with '1' and Tyre_YN = 'Yes'
         extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
     src = build_sales_source(
-        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value"],
+        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "Tyre_Quantity"],
         boundary=d_from, alias="s", extra_where=extra_where
     )
     agg = f"""
         SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
-               TRIM(x."SKU") AS SKU_T, SUM(COALESCE(x."ndp_value", 0)) AS V
+               TRIM(x."SKU") AS SKU_T, SUM(COALESCE(x."ndp_value", 0)) AS V, SUM(COALESCE(x."Tyre_Quantity", 0)) AS Q
         FROM ({src}) x
         GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU")
     """
@@ -235,7 +235,8 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     sql = f"""
         SELECT
             {entity_expr} AS entity_name,
-            ROUND(SUM(a.V), 2) AS sales_value
+            ROUND(SUM(a.V), 2) AS sales_value,
+            ROUND(SUM(a.Q), 2) AS tyre_quantity
         FROM ({agg}) a
         {joins}
         WHERE 1 = 1
@@ -257,13 +258,14 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
             continue
         val = float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
-        clean_rows.append({"name": name, "sales_value": round(val, 2)})
+        qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or 0.0)
+        clean_rows.append({"name": name, "sales_value": round(val, 2), "tyre_quantity": round(qty, 2)})
 
-    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
+    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(clean_rows[:10])]
 
     # Bottom 10: lowest positive sales ascending (rank 1 = lowest)
     bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
 
     return top_10, bottom_10
 
@@ -365,7 +367,7 @@ def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: 
 
     top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
     bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
 
     return top_10, bottom_10
 
@@ -479,7 +481,7 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
         clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
         top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(clean_rows[:10])]
         bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"]} for i, item in enumerate(bottom_sorted)]
+        bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
         out[d] = (top_10, bottom_10)
     return out
 
