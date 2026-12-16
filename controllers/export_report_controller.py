@@ -574,7 +574,7 @@ def generate_domestic_sales_excel(conn, session_id, year, month, day, return_wor
             
 
             # Apply formatting
-            is_grand_total = label.lower() == "domestic" or "total replacement" in label.lower() or "total (repl + export)" in label.lower()
+            is_grand_total = label.lower() == "domestic" or "total replacement" in label.lower() or "total (repl + export)" in label.lower() or label.strip().lower() == "total"
             is_subtotal = "OEM+STU+DEF" in label or "Repl" in label or ("Total" in label and not is_grand_total)
             is_purple = "Total" in label and ("4" in label or "2/3" in label)
 
