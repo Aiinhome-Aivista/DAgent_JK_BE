@@ -391,6 +391,19 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
     cat_view = "ZIVF_CategoryMaster_01_TR"
 
     anchor_dt = date.today() - timedelta(days=1)
+    try:
+        cursor.execute(f'SELECT MAX("invoice_date") FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR"')
+        max_row = cursor.fetchone()
+        if max_row and max_row[0]:
+            m_dt = max_row[0]
+            if isinstance(m_dt, str):
+                anchor_dt = datetime.strptime(m_dt[:10], "%Y-%m-%d").date()
+            elif hasattr(m_dt, "date"):
+                anchor_dt = m_dt.date()
+            else:
+                anchor_dt = m_dt
+    except Exception:
+        pass
     if rep_month_start is None:
         rep_month_start = _resolve_rep_month_start(cursor, schema, anchor_dt)
 
