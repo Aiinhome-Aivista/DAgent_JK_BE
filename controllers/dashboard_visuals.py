@@ -4063,8 +4063,8 @@ ORDER BY yr DESC"""
                             next_yr_num = int(current_year_num) + 1
                             target_conds.append(f"LEFT(CAST(st.{q_name(ymonth_col)} AS CHAR(20)), 6) BETWEEN '{current_year_num}04' AND '{next_yr_num}03'")
                         ref_sales = current_year
-                        target_subtext = f"{current_year_num} Target"
-                        ach_subtext = f"{current_year_num} Achievement"
+                        target_subtext = f"FY {current_year_num}-{str(current_year_num + 1)[-2:]} Target"
+                        ach_subtext = f"FY {current_year_num}-{str(current_year_num + 1)[-2:]} Achievement"
                     else:
                         ref_sales = total_revenue
                         target_subtext = "Lifetime Target"
@@ -4234,6 +4234,10 @@ ORDER BY yr DESC"""
 
         if is_filtered and filter_subtext:
             rev_subtext = filter_subtext
+        elif current_year > 0 and current_year_num:
+            rev_cr = current_year / 10000000.0 if current_year >= 10000000 else current_year
+            formatted_revenue = f"₹{rev_cr:,.2f} Cr"
+            rev_subtext = f"FY {current_year_num}-{str(current_year_num + 1)[-2:]} revenue"
         elif min_sales_yr and max_sales_yr:
             rev_subtext = f"Lifetime revenue ({min_sales_yr}-{max_sales_yr})"
         else:
@@ -4248,7 +4252,7 @@ ORDER BY yr DESC"""
             actual_revenue = current_year
             actual_cr = actual_revenue / 10000000.0 if actual_revenue >= 10000000 else actual_revenue
             formatted_actual = f"₹{actual_cr:,.2f} Cr"
-            actual_subtext = f"{current_year_num} Actual"
+            actual_subtext = f"FY {current_year_num}-{str(current_year_num + 1)[-2:]} Actual"
         else:
             formatted_actual = formatted_revenue
             actual_subtext = "Lifetime Actual"
