@@ -758,7 +758,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
 
     # Grand Total Actual
     results.append({
-        "zone": "Total (Repl + Export)", "row_type": "Actual",
+        "zone": "Total", "row_type": "Actual",
         "val_4w": gt_act_v4w, "val_23w": gt_act_v23w, "val_total": gt_act_vtot,
         "tbb": gt_act_tbb, "tbr": gt_act_tbr, "lcv_b": gt_act_lcv_b, "lcv_r": gt_act_lcv_r,
         "scv_b": gt_act_scv_b, "scv_r": gt_act_scv_r, "car_b": gt_act_car_b, "car_r": gt_act_car_r,
@@ -768,7 +768,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
     })
     # Grand Total Target
     results.append({
-        "zone": "Total (Repl + Export)", "row_type": "Target",
+        "zone": "Total", "row_type": "Target",
         "val_4w": gt_tgt_v4w, "val_23w": gt_tgt_v23w, "val_total": gt_tgt_vtot,
         "tbb": gt_tgt_tbb, "tbr": gt_tgt_tbr, "lcv_b": gt_tgt_lcv_b, "lcv_r": gt_tgt_lcv_r,
         "scv_b": gt_tgt_scv_b, "scv_r": gt_tgt_scv_r, "car_b": gt_tgt_car_b, "car_r": gt_tgt_car_r,
@@ -778,7 +778,7 @@ def query_sales_summary_no_values_hana(cursor, schema, year_month: str, selected
     })
     # Grand Total Achv %
     results.append({
-        "zone": "Total (Repl + Export)", "row_type": "Achv %",
+        "zone": "Total", "row_type": "Achv %",
         "val_4w": calc_achv(gt_act_v4w, gt_tgt_v4w),
         "val_23w": calc_achv(gt_act_v23w, gt_tgt_v23w),
         "val_total": calc_achv(gt_act_vtot, gt_tgt_vtot),
@@ -1021,9 +1021,9 @@ def get_sales_summary_no_values_controller(get_db_connection):
                 rows = cached_rows
             else:
                 # Standard zones fallback
-                standard_zones = ["East", "North", "Central", "West", "South - I", "South - II", "Nepal", "Total (Repl + Export)"]
+                standard_zones = ["East", "North", "Central", "West", "South - I", "South - II", "Nepal", "Total"]
                 for idx, z_name in enumerate(standard_zones, start=1):
-                    is_tot = (z_name == "Total (Repl + Export)")
+                    is_tot = (z_name == "Total")
                     base_order = 999 if is_tot else idx
                     for r_type_idx, r_type in enumerate(["Actual", "Target", "Achv %"], start=1):
                         rows.append({

@@ -595,8 +595,8 @@ def query_domestic_sales_value_achievement_hana(cursor, schema, year_month: str,
     r_4w = _calc_row("4 Wheelers", four_w, is_tot=False)
     r_23w = _calc_row("2/3 Wheelers", two_three_w, is_tot=False)
     r_repl = _raw_sum_rows("Repl (4 & 2/3 Whlrs) - Total", [four_w, two_three_w], is_tot=True)
-    r_export = _calc_row("Export", export_row, is_tot=False)
-    r_grand_total = _raw_sum_rows("Total (Repl + Export)", [four_w, two_three_w, export_row], is_tot=True)
+    r_export = _calc_row("Nepal/Bhutan", export_row, is_tot=False)
+    r_grand_total = _raw_sum_rows("Total", [four_w, two_three_w, export_row], is_tot=True)
 
     result_rows = [
         r_4w,
@@ -763,7 +763,7 @@ def fetch_zone_wise_domestic_achievement(mysql_conn, session_id: str, year_month
                 if not z_name or "UNKNOWN" in z_name.upper():
                     continue
                 is_tot = bool(r.get("is_total")) or z_name.lower() == "total"
-                display_name = "Total (Repl + Export)" if is_tot else z_name
+                display_name = "Total" if is_tot else z_name
 
                 p_mtd = float(r.get("prev_total") or 0.0)
                 p_month = float(r.get("prev_total") or 0.0)
@@ -804,7 +804,7 @@ def fetch_zone_wise_domestic_achievement(mysql_conn, session_id: str, year_month
                     if not z_name or "UNKNOWN" in z_name.upper():
                         continue
                     is_tot = bool(r.get("is_total")) or z_name.lower() == "total"
-                    display_name = "Total (Repl + Export)" if is_tot else z_name
+                    display_name = "Total" if is_tot else z_name
 
                     p_mtd = float(r.get("prev_total") or 0.0)
                     p_month = float(r.get("prev_total") or 0.0)
