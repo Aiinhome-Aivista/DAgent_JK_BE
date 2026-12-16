@@ -2679,7 +2679,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             FROM {sales_source_30d} s
             {cust_join}
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
-            LEFT JOIN "{schema}"."ZIVF_RegionMaster_01_TR" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
             {sales_where}
             AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
             GROUP BY CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
@@ -2701,7 +2701,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             FROM {sales_source_30d} s
             {cust_join}
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
-            LEFT JOIN "{schema}"."ZIVF_RegionMaster_01_TR" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
             {sales_where}
             AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
             GROUP BY CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
