@@ -207,7 +207,10 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
 
     cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
     if dimension == "Customers":
-        entity_expr, joins, extra_filter = cust_name, cust, ""
+        entity_expr = f'CASE WHEN NULLIF(TRIM(rm."region_name"), \'\') IS NOT NULL THEN {cust_name} || \', \' || TRIM(rm."region_name") ELSE {cust_name} END'
+        joins = (f'{cust}\nLEFT JOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
+                 f'LEFT JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
+        extra_filter = ""
     elif dimension == "Dealers":
         entity_expr, joins = cust_name, cust
         extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\')'
@@ -421,7 +424,10 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
     cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
 
     if dimension == "Customers":
-        entity_expr, joins, extra_filter = cust_name, cust, ""
+        entity_expr = f'CASE WHEN NULLIF(TRIM(rm."region_name"), \'\') IS NOT NULL THEN {cust_name} || \', \' || TRIM(rm."region_name") ELSE {cust_name} END'
+        joins = (f'{cust}\nLEFT JOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
+                 f'LEFT JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
+        extra_filter = ""
     elif dimension == "Dealers":
         entity_expr, joins = cust_name, cust
         extra_filter = 'AND (TRIM(cm."KTOKD") = \'Z001\' OR UPPER(TRIM(cm."CH_TYPE")) = \'DL\')'

@@ -405,17 +405,22 @@ def get_category_sales_controller(get_db_connection):
         if not force_refresh:
             cached = get_cached_category_sales(mysql_conn, effective_session, zone=zone, region=region, year=year)
             if cached and cached.get("data"):
+                from helper.sales_filter_helper import get_current_fy_label
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_category_sales",
+                    "fy_label": get_current_fy_label(),
                     "data": cached["data"],
                     "_cached": True,
                     "_last_synced_at": cached.get("_last_synced_at")
                 }), 200
 
         # 2. Compute dynamically using self-contained query function
+        from helper.sales_filter_helper import get_current_fy_label
+        fy_label = get_current_fy_label()
         if is_hana:
             cursor = hana_conn.cursor()
+            fy_label = get_current_fy_label(cursor, schema)
             results = calculate_category_sales_hana(cursor, schema, zone=zone, year=year, region=region)
             cursor.close()
         else:
@@ -430,6 +435,7 @@ def get_category_sales_controller(get_db_connection):
         return jsonify({
             "status": "success",
             "source": "dashboard_category_sales",
+            "fy_label": fy_label,
             "data": results or []
         }), 200
 

@@ -339,3 +339,21 @@ def run_chunked(label, chunks, runner, max_retries=1, pause_seconds=0.5):
         out.append((ch, res))
         time.sleep(pause_seconds / 5)
     return out
+
+
+def get_current_fy_label(hana_cursor=None, schema: str = "SAP_S4") -> str:
+    """Return dynamic FY label like 'FY 2026-27 (Till Dec)' from ZITR_DayAttribute_01_TR."""
+    from datetime import datetime
+    now_dt = datetime.now()
+    fy_start = now_dt.year if now_dt.month >= 4 else now_dt.year - 1
+    if hana_cursor is not None:
+        try:
+            hana_cursor.execute(
+                f'SELECT MAX("FIN_YEAR") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "Date_" = CURRENT_DATE'
+            )
+            row = hana_cursor.fetchone()
+            if row and row[0]:
+                fy_start = int(str(row[0]).strip())
+        except Exception:
+            pass
+    return f"FY {fy_start}-{str(fy_start + 1)[-2:]} (Till {now_dt.strftime('%b')})"
