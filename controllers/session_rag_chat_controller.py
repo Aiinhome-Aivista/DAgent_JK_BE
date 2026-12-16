@@ -5135,7 +5135,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
             clean_answer = f"Total {total_sql_count:,} records found matching your query. The complete dataset is available for download as a CSV file below."
     elif canonical_churn_sql:
         # For canonical drill-down lists below threshold, show only the structured table
-        visualizations = [table_vis] if table_vis else []
+        visualizations = [table_vis] if locals().get("table_vis") else []
 
     _advance_turn(session_id)
     actual_visit = _save_history(get_connection_func, session_id, user_id,
