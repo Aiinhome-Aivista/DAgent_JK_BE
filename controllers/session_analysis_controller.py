@@ -2671,27 +2671,43 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
 
         run("top_5_customers_30d", f"""
             SELECT
-                COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) AS customer_name,
+                CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+                END AS customer_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr
             FROM {sales_source_30d} s
             {cust_join}
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_01_TR" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
             {sales_where}
             AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
-            GROUP BY COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+            GROUP BY CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+                END
             ORDER BY revenue_cr DESC
             LIMIT 5
         """)
 
         run("bottom_5_customers_30d", f"""
             SELECT
-                COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) AS customer_name,
+                CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+                END AS customer_name,
                 SUM(COALESCE(s."invoice_value", 0)) AS revenue_raw,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 4) AS revenue_cr
             FROM {sales_source_30d} s
             {cust_join}
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_01_TR" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
             {sales_where}
             AND s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}'
-            GROUP BY COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+            GROUP BY CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
+                END
             HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
             ORDER BY SUM(COALESCE(s."invoice_value", 0)) ASC
             LIMIT 5
