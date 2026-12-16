@@ -735,6 +735,7 @@ def get_top_bottom_performance_controller(get_db_connection):
                         "source": "pre_calculated_cache",
                         "dimension": dimension,
                         "days": days,
+                        "qty_unit": "Nos",
                         "top_10": top_10,
                         "bottom_10": bottom_10
                     }), 200
