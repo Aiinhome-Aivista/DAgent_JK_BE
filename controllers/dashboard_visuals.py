@@ -4882,25 +4882,25 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 kpis_obj["metric_6"] = {
                     "label": "Sales Target",
                     "value": f"₹{yr_tgt_cr:,.2f} Cr",
-                    "subtext": f"{yr_num} Target",
+                    "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Target",
                 }
                 if yr_act_cr > 0:
                     ach_pct = (yr_act_cr / yr_tgt_cr) * 100.0
                     kpis_obj["metric_5"] = {
                         "label": "Achievement",
                         "value": f"{ach_pct:.2f}%",
-                        "subtext": f"{yr_num} Achievement",
+                        "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Achievement",
                     }
                 else:
-                    kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"{yr_num} Achievement"}
+                    kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Achievement"}
             else:
-                kpis_obj["metric_6"] = {"label": "Sales Target", "value": "N/A", "subtext": f"{yr_num} Target"}
-                kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"{yr_num} Achievement"}
+                kpis_obj["metric_6"] = {"label": "Sales Target", "value": "N/A", "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Target"}
+                kpis_obj["metric_5"] = {"label": "Achievement", "value": "N/A", "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Achievement"}
             if yr_act_cr > 0:
                 kpis_obj["metric_7"] = {
                     "label": "Sales Actual",
                     "value": f"₹{yr_act_cr:,.2f} Cr",
-                    "subtext": f"{yr_num} Actual",
+                    "subtext": f"FY {yr_num}-{str(yr_num + 1)[-2:]} Actual",
                 }
             if yr_num in fin_year_bscope:
                 kpis_obj["metric_10"] = {
@@ -4921,26 +4921,41 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                     "subtext": f"Inactive in {yr_num}",
                 }
 
-        # Lifetime Total Sales Revenue should be strictly FY 2020 to current FY (exclude Jan-Mar 2020 / FY 2019)
-        fy_2020_plus_rev = round(sum(v for k, v in fin_year_rev.items() if k >= 2020), 2)
-        if fy_2020_plus_rev > 0:
+        # Default Total Sales Revenue should be for the current/latest FY (e.g. FY 2026)
+        latest_fy = max(all_yrs) if all_yrs else 2026
+        latest_fy_rev = round(fin_year_rev.get(latest_fy, 0.0), 2)
+        if latest_fy_rev > 0:
             base_metrics["metric_1"] = {
                 "label": "Total Sales Revenue",
-                "value": f"₹{fy_2020_plus_rev:,.2f} Cr",
-                "subtext": f"Lifetime revenue (FY 2020-{max(all_yrs) if all_yrs else 2026})"
+                "value": f"₹{latest_fy_rev:,.2f} Cr",
+                "subtext": f"FY {latest_fy}-{str(latest_fy + 1)[-2:]} revenue"
             }
 
         for yr in all_yrs:
             # A. Full Financial Year Permutation (geo_all_all_all_filter_{yr}_all_none_none_v2)
             fy_cal_pairs = [(yr if m >= 4 else yr + 1, m) for m in range(1, 13)]
             yr_rev = round(fin_year_rev.get(yr, sum(monthly_rev.get(p, 0.0) for p in fy_cal_pairs)), 2)
-            prev_fy_pairs = [((yr - 1) if m >= 4 else yr, m) for m in range(1, 13)]
-            prev_yr_rev = round(fin_year_rev.get(yr - 1, sum(monthly_rev.get(p, 0.0) for p in prev_fy_pairs)), 2)
+            active_fy_pairs = [p for p in fy_cal_pairs if monthly_rev.get(p, 0.0) > 0]
+            is_partial_fy = (yr == latest_fy and 0 < len(active_fy_pairs) < 12)
+            if is_partial_fy:
+                prev_fy_pairs = [(p[0] - 1, p[1]) for p in active_fy_pairs]
+                prev_yr_rev = round(sum(monthly_rev.get(p, 0.0) for p in prev_fy_pairs), 2)
+                yoy_subtext = f"vs FY {yr - 1}-{str(yr)[-2:]} (Same Period)"
+            else:
+                prev_fy_pairs = [((yr - 1) if m >= 4 else yr, m) for m in range(1, 13)]
+                prev_yr_rev = round(fin_year_rev.get(yr - 1, sum(monthly_rev.get(p, 0.0) for p in prev_fy_pairs)), 2)
+                yoy_subtext = f"Compared to FY {yr - 1}-{str(yr)[-2:]}"
 
             yr_yoy_val = "N/A"
             if prev_yr_rev > 0:
                 yoy_calc = ((yr_rev - prev_yr_rev) / prev_yr_rev) * 100
                 yr_yoy_val = f"{yoy_calc:+0.2f}%"
+            if yr == latest_fy and yr_yoy_val != "N/A":
+                base_metrics["metric_4"] = {
+                    "label": "Year-Over-Year Growth",
+                    "value": yr_yoy_val,
+                    "subtext": yoy_subtext,
+                }
 
             yr_top_tyres = [monthly_top_tyre.get(p) for p in fy_cal_pairs if p in monthly_top_tyre]
             yr_tyre = (fin_year_top_tyre.get(yr) or (max(set(yr_top_tyres), key=yr_top_tyres.count) if yr_top_tyres else "N/A")) if yr_rev > 0 else "N/A"
