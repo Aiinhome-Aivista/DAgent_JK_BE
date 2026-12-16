@@ -623,7 +623,7 @@ def get_cached_data(mysql_conn, session_id: str, year_month: str):
                     WHEN `market_segment` = '4 Wheelers' THEN 1
                     WHEN `market_segment` = '2/3 Wheelers' THEN 2
                     WHEN `market_segment` LIKE 'Repl%' THEN 3
-                    WHEN `market_segment` LIKE 'Export%' THEN 4
+                    WHEN `market_segment` LIKE 'Export%' OR `market_segment` LIKE 'Nepal%' THEN 4
                     WHEN `market_segment` LIKE 'Total%' THEN 5
                     ELSE 6
                 END
