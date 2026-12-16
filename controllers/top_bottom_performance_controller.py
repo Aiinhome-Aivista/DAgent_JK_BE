@@ -258,7 +258,7 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
             continue
         val = float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
-        qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or 0.0)
+        qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or r.get("Tyre_Quantity") or 0.0)
         clean_rows.append({"name": name, "sales_value": round(val, 2), "tyre_quantity": round(qty, 2)})
 
     top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(clean_rows[:10])]
@@ -479,7 +479,7 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
                 dt_val = dt_val.date()
             if dt_val and dt_val >= cutoff:
                 totals[name] = totals.get(name, 0.0) + float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
-                qty_totals[name] = qty_totals.get(name, 0.0) + float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or 0.0)
+                qty_totals[name] = qty_totals.get(name, 0.0) + float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or r.get("Tyre_Quantity") or 0.0)
 
         clean_rows = [{"name": k, "sales_value": round(v, 2), "tyre_quantity": round(qty_totals.get(k, 0.0), 2)} for k, v in totals.items() if round(v, 2) != 0]
         clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
