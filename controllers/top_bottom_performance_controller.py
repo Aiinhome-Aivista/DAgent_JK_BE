@@ -102,7 +102,7 @@ def _get_anchor_date(cursor, schema):
     prime_cancel_columns(cursor, schema)
     cursor.execute(
         f'SELECT TO_VARCHAR(MAX(s."invoice_date"), \'YYYY-MM-DD\') FROM "{schema}"."{SALES_CURRENT_VIEW}" s '
-        f'WHERE s."invoice_date" IS NOT NULL AND {get_common_sales_where_clause("s", include_land1=True)}'
+        f'WHERE s."invoice_date" IS NOT NULL AND s."invoice_date" <= CURRENT_DATE AND {get_common_sales_where_clause("s", include_land1=True)}'
     )
     row = cursor.fetchone()
     val = str(row[0])[:10] if row and row[0] else None
@@ -147,50 +147,81 @@ def _resolve_rep_month_start(cursor, schema: str, anchor_dt):
     return None
 
 
-def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
-    """
-    Executes aggregation on SAP HANA views for a specific dimension & days window.
-    Returns (top_10, bottom_10) tuples with {entity_name, sales_value, rank}.
+def _resolve_period_bounds(cursor, schema: str, anchor_dt):
+    """Returns dict with 'month', 'quarter', 'year' start dates (date objects) from ZITR_DayAttribute_01_TR."""
+    from datetime import datetime as _dt
+    bounds = {"month": anchor_dt.replace(day=1), "quarter": None, "year": None}
+    try:
+        anchor_str = anchor_dt.strftime("%Y-%m-%d")
+        cursor.execute(
+            f'SELECT "REP_MONTH", "QTR", "FIN_YEAR" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "Date_" = TO_DATE(?, \'YYYY-MM-DD\')',
+            (anchor_str,)
+        )
+        row = cursor.fetchone()
+        if not row:
+            return bounds
+        rep_m, qtr, fy = row[0], row[1], row[2]
 
-    Memory-safe shape: the window's fact rows (filters + cancelled-invoice NOT EXISTS applied inside the
-    scan) are aggregated to (dealer, SKU) first; only that small result is joined to the deduplicated
-    active-customer / SKU / category / territory / region dimensions on single-equality keys.
-    Business rules are unchanged from the original query: standard common sales filter, active customers
-    (INNER, KLABC <> 'X'); tyre filter + Tyre_Quantity<>0 ONLY for the Materials dimension.
-    """
-    from datetime import datetime, timedelta
-    from helper.sales_filter_helper import (
-        build_sales_source, prime_cancel_columns, active_dealer_cond, customer_dim_sql, sku_dim_sql,
-        get_tyre_sku_filter, CUSTOMER_VIEW
-    )
+        def _to_date(val):
+            if not val:
+                return None
+            if isinstance(val, str):
+                return _dt.strptime(val[:10], "%Y-%m-%d").date()
+            return val.date() if hasattr(val, "date") else val
+
+        if rep_m is not None:
+            cursor.execute(
+                f'SELECT MIN("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "REP_MONTH" = ?',
+                (rep_m,)
+            )
+            r_m = cursor.fetchone()
+            if r_m and r_m[0]:
+                bounds["month"] = _to_date(r_m[0]) or bounds["month"]
+
+        if qtr is not None and fy is not None:
+            cursor.execute(
+                f'SELECT MIN("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "QTR" = ? AND "FIN_YEAR" = ?',
+                (qtr, fy)
+            )
+            r_q = cursor.fetchone()
+            if r_q and r_q[0]:
+                bounds["quarter"] = _to_date(r_q[0])
+
+        if fy is not None:
+            cursor.execute(
+                f'SELECT MIN("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = ?',
+                (fy,)
+            )
+            r_y = cursor.fetchone()
+            if r_y and r_y[0]:
+                bounds["year"] = _to_date(r_y[0])
+    except Exception:
+        pass
+    if not bounds["quarter"]:
+        q_m = ((anchor_dt.month - 1) // 3) * 3 + 1
+        bounds["quarter"] = anchor_dt.replace(month=q_m, day=1)
+    if not bounds["year"]:
+        fy_yr = anchor_dt.year if anchor_dt.month >= 4 else anchor_dt.year - 1
+        bounds["year"] = anchor_dt.replace(year=fy_yr, month=4, day=1)
+    return bounds
+
+
+def _build_dimension_agg_sql(schema: str, dimension: str, d_from: str, d_to: str, boundary=None, extra_dealer_cond: str = ""):
+    """Shared HANA SQL builder for Top/Bottom dimension aggregation over [d_from .. d_to]."""
+    from helper.sales_filter_helper import build_sales_source, customer_dim_sql, sku_dim_sql
 
     terr_view = "ZIVF_TerritoryMaster_01_TR"
     reg_view = "ZIVF_RegionMaster_MD_01"
     cat_view = "ZIVF_CategoryMaster_01_TR"
 
-    day_offset = max(1, days) - 1
-    if dimension not in ("Customers", "Dealers", "Territories", "Regions", "Category", "Categories", "Tyres",
-                         "Tyre Types", "Materials"):
-        return [], []
-
-    max_dt = _get_anchor_date(cursor, schema)
-    if not max_dt:
-        return [], []
-    d_to = max_dt
-    anchor_dt_obj = datetime.strptime(max_dt, "%Y-%m-%d").date()
-    raw_from = anchor_dt_obj - timedelta(days=day_offset)
-    rep_start = _resolve_rep_month_start(cursor, schema, anchor_dt_obj)
-    d_from = (rep_start if (rep_start and rep_start > raw_from) else raw_from).strftime("%Y-%m-%d")
-    prime_cancel_columns(cursor, schema)
-
-    # Fact rows of the window (CurrentSales only, as before). Materials counts only lines with tyre quantity.
-    extra_where = active_dealer_cond(schema, "s")
+    extra_where = extra_dealer_cond or ""
     if dimension == "Materials":
-        # Remove Non-Tyre SKUs: only Material Codes starting with '1' and Tyre_YN = 'Yes'
-        extra_where += ' AND COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
+        prefix = f"{extra_where} AND " if extra_where else ""
+        extra_where = prefix + 'COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
+
     src = build_sales_source(
         schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "Tyre_Quantity"],
-        boundary=d_from, alias="s", extra_where=extra_where
+        boundary=boundary, alias="s", extra_where=extra_where
     )
     agg = f"""
         SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
@@ -202,10 +233,8 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
     cust_cols = ("NAME1", "BNAME", "KTOKD", "CH_TYPE", "BZIRK")
     cust = f'INNER JOIN ({customer_dim_sql(schema, extra_columns=cust_cols)}) cm ON cm.KUNNR_N = a.DLR'
     sku_cols = ("MAKTX", "PROD_TITLE") if dimension == "Materials" else ()
-    # Original rule: the tyre exclusion applies to the Materials dimension only.
-    tyre = 'COALESCE(sk."CAT_CODE", \'\') NOT IN (\'TR\', \'NT\', \'AL\')'
-
     cust_name = 'COALESCE(NULLIF(TRIM(cm."NAME1"), \'\'), NULLIF(TRIM(cm."BNAME"), \'\'), a.DLR_RAW)'
+
     if dimension == "Customers":
         entity_expr = f'CASE WHEN NULLIF(TRIM(rm."region_name"), \'\') IS NOT NULL THEN {cust_name} || \', \' || TRIM(rm."region_name") ELSE {cust_name} END'
         joins = (f'{cust}\nLEFT JOIN "{schema}"."{terr_view}" tm ON cm."BZIRK" = TRIM(tm."BZIRK")\n'
@@ -235,7 +264,7 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
         joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
         extra_filter = ""
 
-    sql = f"""
+    return f"""
         SELECT
             {entity_expr} AS entity_name,
             ROUND(SUM(a.V), 2) AS sales_value,
@@ -246,31 +275,81 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
           {extra_filter}
         GROUP BY {entity_expr}
         HAVING ROUND(SUM(a.V), 2) <> 0
-        ORDER BY 2 DESC
     """
 
+
+def _compute_top_bottom_range_hana(cursor, schema: str, dimension: str, d_from: str, d_to: str, boundary=None):
+    """Memory-safe Top 10 & Bottom 10 over an arbitrary date range [d_from .. d_to], chunked per REP_MONTH if > 40 days."""
+    from datetime import datetime as _dt
+    from helper.sales_filter_helper import list_rep_months, prime_cancel_columns, active_dealer_cond, get_current_sales_boundary
     from helper.sap_connection import sanitize_and_execute_hana
-    sanitize_and_execute_hana(cursor, schema, sql)
-    rows = _fetchall_dict(cursor)
-    if not rows:
+
+    prime_cancel_columns(cursor, schema)
+    if boundary is None:
+        boundary = get_current_sales_boundary(cursor, schema)
+    dealer_cond = active_dealer_cond(schema, "s")
+
+    span_days = (_dt.strptime(d_to, "%Y-%m-%d").date() - _dt.strptime(d_from, "%Y-%m-%d").date()).days
+    chunks = []
+    if span_days > 40:
+        rep_months = list_rep_months(cursor, schema, d_from, d_to)
+        chunks = [(rm_s, rm_e) for _, rm_s, rm_e, _ in rep_months]
+    if not chunks:
+        chunks = [(d_from, d_to)]
+
+    totals = {}
+    qty_totals = {}
+    for c_from, c_to in chunks:
+        sql = _build_dimension_agg_sql(schema, dimension, c_from, c_to, boundary=boundary, extra_dealer_cond=dealer_cond)
+        sanitize_and_execute_hana(cursor, schema, sql)
+        for r in _fetchall_dict(cursor):
+            name = str(r.get("entity_name") or r.get("ENTITY_NAME") or "").strip()
+            if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
+                continue
+            totals[name] = totals.get(name, 0.0) + float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
+            qty_totals[name] = qty_totals.get(name, 0.0) + float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or r.get("Tyre_Quantity") or 0.0)
+
+    clean_rows = [
+        {"name": k, "sales_value": round(v, 2), "tyre_quantity": round(qty_totals.get(k, 0.0), 2)}
+        for k, v in totals.items() if round(v, 2) != 0
+    ]
+    if not clean_rows:
+        return [], []
+    clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
+    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(clean_rows[:10])]
+    bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
+    return top_10, bottom_10
+
+
+def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
+    """
+    Executes aggregation on SAP HANA views for a specific dimension & days window (or period code 1001=Month, 1002=Quarter, 1003=Year).
+    Returns (top_10, bottom_10) tuples with {entity_name, sales_value, tyre_quantity, rank}.
+    """
+    from datetime import datetime, timedelta
+
+    if dimension not in ("Customers", "Dealers", "Territories", "Regions", "Category", "Categories", "Tyres",
+                         "Tyre Types", "Materials"):
         return [], []
 
-    clean_rows = []
-    for r in rows:
-        name = str(r.get("entity_name") or r.get("ENTITY_NAME") or "").strip()
-        if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
-            continue
-        val = float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
-        qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or r.get("Tyre_Quantity") or 0.0)
-        clean_rows.append({"name": name, "sales_value": round(val, 2), "tyre_quantity": round(qty, 2)})
+    max_dt = _get_anchor_date(cursor, schema)
+    if not max_dt:
+        return [], []
+    d_to = max_dt
+    anchor_dt_obj = datetime.strptime(max_dt, "%Y-%m-%d").date()
 
-    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(clean_rows[:10])]
+    if days in (PERIOD_MONTH, PERIOD_QUARTER, PERIOD_YEAR):
+        p_bounds = _resolve_period_bounds(cursor, schema, anchor_dt_obj)
+        p_key = "month" if days == PERIOD_MONTH else ("quarter" if days == PERIOD_QUARTER else "year")
+        d_from = p_bounds[p_key].strftime("%Y-%m-%d")
+        return _compute_top_bottom_range_hana(cursor, schema, dimension, d_from, d_to)
 
-    # Bottom 10: lowest positive sales ascending (rank 1 = lowest)
-    bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
-    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item.get("tyre_quantity", 0.0)} for i, item in enumerate(bottom_sorted)]
-
-    return top_10, bottom_10
+    day_offset = max(1, days) - 1
+    raw_from = anchor_dt_obj - timedelta(days=day_offset)
+    rep_start = _resolve_rep_month_start(cursor, schema, anchor_dt_obj)
+    d_from = (rep_start if (rep_start and rep_start > raw_from) else raw_from).strftime("%Y-%m-%d")
+    return _compute_top_bottom_range_hana(cursor, schema, dimension, d_from, d_to, boundary=d_from)
 
 
 def _compute_top_bottom_slice_mysql(cursor, user_db: str, dimension: str, days: int):
@@ -516,6 +595,18 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
 SUPPORTED_DIMENSIONS = ["Customers", "Categories", "Category", "Tyres", "Territories", "Regions", "Materials"]
 CORE_DIMENSIONS = ["Customers", "Categories", "Territories", "Regions", "Materials"]
 SUPPORTED_DAYS = [2, 3, 4, 5, 6]
+PERIOD_MONTH = 1001
+PERIOD_QUARTER = 1002
+PERIOD_YEAR = 1003
+PERIOD_CODE_MAP = {
+    "month": PERIOD_MONTH,
+    "current_month": PERIOD_MONTH,
+    "quarter": PERIOD_QUARTER,
+    "current_quarter": PERIOD_QUARTER,
+    "year": PERIOD_YEAR,
+    "current_year": PERIOD_YEAR,
+}
+ALL_SUPPORTED_WINDOWS = [2, 3, 4, 5, 6, PERIOD_MONTH, PERIOD_QUARTER, PERIOD_YEAR]
 
 
 def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
@@ -571,19 +662,35 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
         t0 = time.time()
         print(f"[Bulk Sync Top/Bottom] Starting sync for session={effective_session}, is_hana={is_hana}, schema={sap_schema}...", flush=True)
         rep_month_start = None
+        period_bounds = None
+        anchor_str = None
         if is_hana:
-            from datetime import date, timedelta
-            rep_month_start = _resolve_rep_month_start(source_cursor, sap_schema, date.today() - timedelta(days=1))
+            from datetime import date, datetime as _dt, timedelta
+            from helper.sales_filter_helper import get_current_sales_boundary
+            anchor_str = _get_anchor_date(source_cursor, sap_schema)
+            anchor_dt_obj = _dt.strptime(anchor_str, "%Y-%m-%d").date() if anchor_str else (date.today() - timedelta(days=1))
+            anchor_str = anchor_dt_obj.strftime("%Y-%m-%d")
+            period_bounds = _resolve_period_bounds(source_cursor, sap_schema, anchor_dt_obj)
+            rep_month_start = period_bounds.get("month") or _resolve_rep_month_start(source_cursor, sap_schema, anchor_dt_obj)
+            cs_boundary = get_current_sales_boundary(source_cursor, sap_schema)
+        else:
+            cs_boundary = None
+
         for dim in CORE_DIMENSIONS:
-            if is_hana:
-                try:
-                    day_slices = _compute_top_bottom_all_days_hana(
-                        source_cursor, sap_schema, dim, SUPPORTED_DAYS, rep_month_start=rep_month_start
-                    )
-                except Exception as dim_err:
-                    print(f"[Bulk Sync Top/Bottom] Error on {dim}: {dim_err}", flush=True)
-                    day_slices = {}
-            for d in SUPPORTED_DAYS:
+            day_slices = {}
+            if is_hana and period_bounds and anchor_str:
+                for p_code, p_key in ((PERIOD_MONTH, "month"), (PERIOD_QUARTER, "quarter"), (PERIOD_YEAR, "year")):
+                    try:
+                        p_from = period_bounds[p_key].strftime("%Y-%m-%d")
+                        b_arg = p_from if p_code == PERIOD_MONTH else cs_boundary
+                        day_slices[p_code] = _compute_top_bottom_range_hana(
+                            source_cursor, sap_schema, dim, p_from, anchor_str, boundary=b_arg
+                        )
+                    except Exception as p_err:
+                        print(f"[Bulk Sync Top/Bottom] Error on {dim} ({p_key}): {p_err}", flush=True)
+
+            windows_to_save = [PERIOD_MONTH, PERIOD_QUARTER, PERIOD_YEAR] if is_hana else SUPPORTED_DAYS
+            for d in windows_to_save:
                 try:
                     if is_hana:
                         top_10, bottom_10 = day_slices.get(d, ([], []))
@@ -675,13 +782,38 @@ def get_top_bottom_performance_controller(get_db_connection):
     session_id = body.get("session_id")
     user_id = body.get("user_id")
     dimension = body.get("dimension") or "Customers"
-    days = int(body.get("days") or 2)
+    sel_months = body.get("selected_months")
+    sel_years = body.get("selected_years")
+    period_raw = str(body.get("period") or "").strip().lower()
+    if period_raw in PERIOD_CODE_MAP:
+        days = PERIOD_CODE_MAP[period_raw]
+    elif isinstance(sel_months, list) and len(sel_months) > 0:
+        norm_m = [str(m).strip().lower() for m in sel_months if str(m).strip()]
+        if "all" in norm_m:
+            days = PERIOD_YEAR
+        elif len(norm_m) >= 3:
+            days = PERIOD_QUARTER
+        else:
+            days = PERIOD_MONTH
+    elif isinstance(sel_years, list) and len(sel_years) > 0:
+        days = PERIOD_YEAR
+    elif body.get("days") is not None:
+        days_raw = str(body.get("days")).strip().lower()
+        if days_raw in PERIOD_CODE_MAP:
+            days = PERIOD_CODE_MAP[days_raw]
+        else:
+            try:
+                days = int(body.get("days") or PERIOD_MONTH)
+            except Exception:
+                days = PERIOD_MONTH
+    else:
+        days = PERIOD_MONTH
     force_refresh = bool(body.get("force_refresh", False))
 
     if dimension not in SUPPORTED_DIMENSIONS:
         dimension = "Customers"
-    if days not in SUPPORTED_DAYS:
-        days = 2
+    if days not in ALL_SUPPORTED_WINDOWS:
+        days = PERIOD_MONTH
 
     mysql_conn = get_db_connection()
     if not mysql_conn:
@@ -802,15 +934,15 @@ def get_top_bottom_performance_controller(get_db_connection):
 
                 ins_sql = """
                     INSERT INTO `dashboard_top_bottom_performance`
-                    (`session_id`, `dimension`, `days_window`, `ranking_type`, `rank_no`, `entity_name`, `sales_value`)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (`session_id`, `dimension`, `days_window`, `ranking_type`, `rank_no`, `entity_name`, `sales_value`, `tyre_quantity`)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """
                 to_save = []
                 for save_dim in dims_to_save:
                     for item in top_10:
-                        to_save.append((effective_session, save_dim, days, "TOP", item["rank"], item["name"], item["sales_value"]))
+                        to_save.append((effective_session, save_dim, days, "TOP", item["rank"], item["name"], item["sales_value"], item.get("tyre_quantity", 0.0)))
                     for item in bottom_10:
-                        to_save.append((effective_session, save_dim, days, "BOTTOM", item["rank"], item["name"], item["sales_value"]))
+                        to_save.append((effective_session, save_dim, days, "BOTTOM", item["rank"], item["name"], item["sales_value"], item.get("tyre_quantity", 0.0)))
                 c_cur.executemany(ins_sql, to_save)
                 mysql_conn.commit()
                 c_cur.close()
