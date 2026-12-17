@@ -3100,7 +3100,7 @@ def _resolve_canonical_churn_sql(question: str):
                     '    WHERE cs."invoice_date" >= b.cutoff_date\n'
                     ') s\n'
                     'JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm \n'
-                    '    ON (s."dealer_code" = cm."KUNNR" OR LTRIM(s."dealer_code", \'0\') = LTRIM(cm."KUNNR", \'0\'))\n'
+                    '    ON LTRIM(s."dealer_code", \'0\') = LTRIM(cm."KUNNR", \'0\')\n'
                     'LEFT JOIN "SAP_S4"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK")\n'
                     'LEFT JOIN "SAP_S4"."ZIVF_RegionMaster_MD_01" rm ON TRIM(rm."region_code") = TRIM(tm."REGIO")\n'
                     'WHERE s."invoice_date" IS NOT NULL\n'
