@@ -1454,7 +1454,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      * Distribution Channel: fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20') with LAND1 country filter (Default replacement sales, unless OEM/20, STU/30, DEF/40 or other channels requested).
      * Cancellation Filter: (fact."indicator_cancel" IS NULL OR fact."indicator_cancel" NOT IN ('X', 'Y', '1')).
    - Other Master Tables (Territory, Region, Zone, SKU, Category):
-     Join them ONLY when territory, region, zone, SKU, or category names/dimensions/breakdowns are requested.
+     * MANDATORY FOR CUSTOMER/DEALER QUERIES: Whenever listing, ranking, or showing customers/dealers, ALWAYS ALSO LEFT JOIN Territory Master ("SAP_S4"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK")) and Region Master ("SAP_S4"."ZIVF_RegionMaster_MD_01" rm ON TRIM(rm."region_code") = TRIM(tm."REGIO")) and include tm."NAME" AS territory_name and rm."region_name" AS region_name in SELECT and GROUP BY.
+      * Join Zone, SKU, or Category tables ONLY when zone, SKU, or category dimensions/breakdowns are requested.
    - Customer Name: COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code") AS customer_name
    - Product Name: COALESCE(sk.MAKTX, sk.PROD_TITLE, fact."SKU") AS product_name
    - Category Name: cat.CAT_DESC
