@@ -231,8 +231,8 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
         )
         sql = """
             INSERT INTO `dashboard_category_sales`
-                (`session_id`, `zone_code`, `region_code`, `year_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `last_synced_at`, `created_at`)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (`session_id`, `zone_code`, `region_code`, `year_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `val_ach_pct`, `last_synced_at`, `created_at`)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         batch = []
         for item in data_list:
@@ -240,10 +240,11 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
                 cname = str(item.get("category") or item.get("category_name") or item.get("name") or "").strip()[:100]
                 cr = float(item.get("total_sales_cr") or item.get("valCr") or item.get("sales_value") or 0.0)
                 qty = float(item.get("total_tyre_quantity") or item.get("tyre_quantity") or 0.0)
+                v_ach = float(item.get("val_ach_pct") or 0.0)
                 if cr <= 0:
                     continue
                 if cname and cname not in ('0', '', 'Z'):
-                    batch.append((str(session_id).strip(), z_code, r_code, y_code, cname, cr, qty, ist_now, ist_now))
+                    batch.append((str(session_id).strip(), z_code, r_code, y_code, cname, cr, qty, v_ach, ist_now, ist_now))
         if batch:
             cur.executemany(sql, batch)
             mysql_conn.commit()
