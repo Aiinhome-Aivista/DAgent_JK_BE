@@ -219,16 +219,26 @@ def _build_dimension_agg_sql(schema: str, dimension: str, d_from: str, d_to: str
         prefix = f"{extra_where} AND " if extra_where else ""
         extra_where = prefix + 'COALESCE(s."Tyre_Quantity", 0) <> 0 AND UPPER(TRIM(s."Tyre_YN")) = \'YES\' AND TRIM(s."SKU") LIKE \'1%\''
 
+    needs_sku = dimension in ("Category", "Categories", "Tyres", "Tyre Types", "Materials")
+    fact_cols = ["dealer_code", "SKU", "ndp_value", "Tyre_Quantity"] if needs_sku else ["dealer_code", "ndp_value", "Tyre_Quantity"]
     src = build_sales_source(
-        schema, d_from, d_to, ["dealer_code", "SKU", "ndp_value", "Tyre_Quantity"],
+        schema, d_from, d_to, fact_cols,
         boundary=boundary, alias="s", extra_where=extra_where
     )
-    agg = f"""
-        SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
-               TRIM(x."SKU") AS SKU_T, SUM(COALESCE(x."ndp_value", 0)) AS V, SUM(COALESCE(x."Tyre_Quantity", 0)) AS Q
-        FROM ({src}) x
-        GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU")
-    """
+    if needs_sku:
+        agg = f"""
+            SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
+                   TRIM(x."SKU") AS SKU_T, SUM(COALESCE(x."ndp_value", 0)) AS V, SUM(COALESCE(x."Tyre_Quantity", 0)) AS Q
+            FROM ({src}) x
+            GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code")), TRIM(x."SKU")
+        """
+    else:
+        agg = f"""
+            SELECT LTRIM(TRIM(x."dealer_code"), '0') AS DLR, TRIM(TO_VARCHAR(x."dealer_code")) AS DLR_RAW,
+                   SUM(COALESCE(x."ndp_value", 0)) AS V, SUM(COALESCE(x."Tyre_Quantity", 0)) AS Q
+            FROM ({src}) x
+            GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(TO_VARCHAR(x."dealer_code"))
+        """
 
     cust_cols = ("NAME1", "BNAME", "KTOKD", "CH_TYPE", "BZIRK")
     cust = f'INNER JOIN ({customer_dim_sql(schema, extra_columns=cust_cols)}) cm ON cm.KUNNR_N = a.DLR'
@@ -276,6 +286,71 @@ def _build_dimension_agg_sql(schema: str, dimension: str, d_from: str, d_to: str
         GROUP BY {entity_expr}
         HAVING ROUND(SUM(a.V), 2) <> 0
     """
+
+
+def _slice_top_bottom(totals: dict, qty_totals: dict):
+    clean_rows = [
+        {"name": k, "sales_value": round(v, 2), "tyre_quantity": round(qty_totals.get(k, 0.0), 2)}
+        for k, v in totals.items() if round(v, 2) != 0
+    ]
+    if not clean_rows:
+        return [], []
+    clean_rows.sort(key=lambda x: x["sales_value"], reverse=True)
+    top_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(clean_rows[:10])]
+    bottom_sorted = sorted(clean_rows, key=lambda x: x["sales_value"])[:10]
+    bottom_10 = [{"rank": i + 1, "name": item["name"], "sales_value": item["sales_value"], "tyre_quantity": item["tyre_quantity"]} for i, item in enumerate(bottom_sorted)]
+    return top_10, bottom_10
+
+
+def _compute_top_bottom_all_periods_hana(cursor, schema: str, dimension: str, period_bounds: dict, anchor_str: str, boundary=None):
+    """Single-pass per-REP_MONTH scan over the current FY to populate Month (1001), Quarter (1002), and Year (1003) simultaneously."""
+    from helper.sales_filter_helper import list_rep_months, prime_cancel_columns, active_dealer_cond
+    from helper.sap_connection import sanitize_and_execute_hana, get_rolling_sales_boundary
+
+    prime_cancel_columns(cursor, schema)
+    if boundary is None:
+        boundary = get_rolling_sales_boundary(cursor, schema)
+    dealer_cond = active_dealer_cond(schema, "s")
+
+    y_from = period_bounds["year"].strftime("%Y-%m-%d")
+    q_from = period_bounds["quarter"].strftime("%Y-%m-%d")
+    m_from = period_bounds["month"].strftime("%Y-%m-%d")
+
+    rep_months = list_rep_months(cursor, schema, y_from, anchor_str)
+    if not rep_months:
+        rep_months = [(anchor_str[:6], y_from, anchor_str, None)]
+
+    buckets = {
+        PERIOD_MONTH: ({}, {}),
+        PERIOD_QUARTER: ({}, {}),
+        PERIOD_YEAR: ({}, {}),
+    }
+
+    for rm_code, rm_s, rm_e, _ in rep_months:
+        sql = _build_dimension_agg_sql(schema, dimension, rm_s, rm_e, boundary=boundary, extra_dealer_cond=dealer_cond)
+        sanitize_and_execute_hana(cursor, schema, sql)
+        rows = _fetchall_dict(cursor)
+        targets = [PERIOD_YEAR]
+        if rm_s >= q_from or rm_e >= q_from:
+            targets.append(PERIOD_QUARTER)
+        if rm_s >= m_from or rm_e >= m_from:
+            targets.append(PERIOD_MONTH)
+
+        for r in rows:
+            name = str(r.get("entity_name") or r.get("ENTITY_NAME") or "").strip()
+            if not name or name.upper() in ("UNKNOWN", "UNKNOWN TYRE", "NULL", "NONE"):
+                continue
+            val = float(r.get("sales_value") or r.get("SALES_VALUE") or 0.0)
+            qty = float(r.get("tyre_quantity") or r.get("TYRE_QUANTITY") or r.get("Tyre_Quantity") or 0.0)
+            for p_code in targets:
+                t_map, q_map = buckets[p_code]
+                t_map[name] = t_map.get(name, 0.0) + val
+                q_map[name] = q_map.get(name, 0.0) + qty
+
+    return {
+        p_code: _slice_top_bottom(t_map, q_map)
+        for p_code, (t_map, q_map) in buckets.items()
+    }
 
 
 def _compute_top_bottom_range_hana(cursor, schema: str, dimension: str, d_from: str, d_to: str, boundary=None):
@@ -679,15 +754,15 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
         for dim in CORE_DIMENSIONS:
             day_slices = {}
             if is_hana and period_bounds and anchor_str:
-                for p_code, p_key in ((PERIOD_MONTH, "month"), (PERIOD_QUARTER, "quarter"), (PERIOD_YEAR, "year")):
-                    try:
-                        p_from = period_bounds[p_key].strftime("%Y-%m-%d")
-                        b_arg = p_from if p_code == PERIOD_MONTH else cs_boundary
-                        day_slices[p_code] = _compute_top_bottom_range_hana(
-                            source_cursor, sap_schema, dim, p_from, anchor_str, boundary=b_arg
-                        )
-                    except Exception as p_err:
-                        print(f"[Bulk Sync Top/Bottom] Error on {dim} ({p_key}): {p_err}", flush=True)
+                try:
+                    t_dim = time.time()
+                    print(f"[Bulk Sync Top/Bottom] Computing {dim} (Month/Quarter/Year)...", flush=True)
+                    day_slices = _compute_top_bottom_all_periods_hana(
+                        source_cursor, sap_schema, dim, period_bounds, anchor_str, boundary=cs_boundary
+                    )
+                    print(f"[Bulk Sync Top/Bottom] Completed {dim} in {round(time.time() - t_dim, 2)}s", flush=True)
+                except Exception as p_err:
+                    print(f"[Bulk Sync Top/Bottom] Error on {dim}: {p_err}", flush=True)
 
             windows_to_save = [PERIOD_MONTH, PERIOD_QUARTER, PERIOD_YEAR] if is_hana else SUPPORTED_DAYS
             for d in windows_to_save:
@@ -697,7 +772,8 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
                     else:
                         top_10, bottom_10 = _compute_top_bottom_slice_mysql(source_cursor, user_db, dim, d)
 
-                    print(f"[Bulk Sync Top/Bottom] Slice {dim} ({d} days): {len(top_10)} top, {len(bottom_10)} bottom", flush=True)
+                    p_lbl = {PERIOD_MONTH: "Current Month", PERIOD_QUARTER: "Current Quarter", PERIOD_YEAR: "Current Year (FY)"}.get(d, f"{d} days")
+                    print(f"[Bulk Sync Top/Bottom] Slice {dim} ({p_lbl}): {len(top_10)} top, {len(bottom_10)} bottom", flush=True)
 
                     dims_to_save = [dim]
                     if dim == "Categories":
