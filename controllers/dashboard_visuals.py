@@ -4432,6 +4432,82 @@ ORDER BY yr DESC"""
             except Exception as _mtd_err:
                 print(f"[Default Metrics] MTD calc skipped: {_mtd_err}", flush=True)
 
+            # Align Billing Scope, Dealer Spread, New Dealer, and Attrition to FY-wise (REP_MONTH <= Current Month)
+            try:
+                _fy_yr = int(current_year_num or 2026)
+                _prev_fy_yr = _fy_yr - 1
+                _curr_rm_sql = f'SELECT MAX(da."REP_MONTH") FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR" s INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"'
+                cursor.execute(_curr_rm_sql)
+                _rm_row = cursor.fetchone()
+                _curr_rm = str(_rm_row[0] or "").strip() if _rm_row else ""
+                _rm_cond = f'AND da."REP_MONTH" <= \'{_curr_rm}\'' if len(_curr_rm) == 6 else ""
+
+                _std_base = f"""
+                    SELECT "dealer_code", "invoice_date", "distribution_channel", "SPART", "LAND1", "indicator_cancel", "invoice_number", "plant", "FKART"
+                    FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR"
+                    WHERE "invoice_date" < (SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR")
+                    UNION ALL
+                    SELECT "dealer_code", "invoice_date", "distribution_channel", "SPART", "LAND1", "indicator_cancel", "invoice_number", "plant", "FKART"
+                    FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"
+                    WHERE "invoice_date" >= (SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR")
+                """
+                _std_where = f"""
+                    s."distribution_channel" IN ('10', '50') AND s."SPART" IN ('10', '20')
+                    AND ((s."distribution_channel" = '10' AND COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') IN ('IN', 'NP', 'BT')) OR (s."distribution_channel" = '50' AND TRIM(s."LAND1") IN ('NP', 'BT')))
+                    AND COALESCE(s."indicator_cancel", '') <> 'X'
+                    AND COALESCE(cm."KLABC", '') <> 'X'
+                """
+                cursor.execute(f"""
+                    SELECT
+                        COUNT(DISTINCT LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0')) AS bs,
+                        COUNT(DISTINCT CASE WHEN (TRIM(cm."KTOKD") = 'Z001' OR UPPER(TRIM(cm."CH_TYPE")) = 'DL') THEN LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') END) AS ds
+                    FROM ({_std_base}) s
+                    INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                    INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = LTRIM(TRIM(TO_VARCHAR(cm."KUNNR")), '0')
+                    WHERE CAST(da."FIN_YEAR" AS INT) = {_fy_yr} {_rm_cond} AND {_std_where}
+                """)
+                _b_row = cursor.fetchone()
+                if _b_row:
+                    billing_scope = str(int(_b_row[0] or 0))
+                    dealer_spread = str(int(_b_row[1] or 0))
+
+                cursor.execute(f"""
+                    SELECT COUNT(*) FROM (
+                        SELECT LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') AS dlr, MIN(s."invoice_date") AS first_dt
+                        FROM ({_std_base}) s
+                        INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = LTRIM(TRIM(TO_VARCHAR(cm."KUNNR")), '0')
+                        WHERE {_std_where}
+                        GROUP BY LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0')
+                    ) t
+                    INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON t.first_dt = da."Date_"
+                    WHERE CAST(da."FIN_YEAR" AS INT) = {_fy_yr} {_rm_cond}
+                """)
+                _n_row = cursor.fetchone()
+                if _n_row:
+                    new_dealer = str(int(_n_row[0] or 0))
+
+                cursor.execute(f"""
+                    SELECT COUNT(DISTINCT p.dlr) FROM (
+                        SELECT DISTINCT LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') AS dlr
+                        FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR" s
+                        INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                        INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = LTRIM(TRIM(TO_VARCHAR(cm."KUNNR")), '0')
+                        WHERE CAST(da."FIN_YEAR" AS INT) = {_prev_fy_yr} AND {_std_where}
+                    ) p
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM ({_std_base}) s
+                        INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                        INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = LTRIM(TRIM(TO_VARCHAR(cm."KUNNR")), '0')
+                        WHERE CAST(da."FIN_YEAR" AS INT) = {_fy_yr} {_rm_cond}
+                          AND LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = p.dlr AND {_std_where}
+                    )
+                """)
+                _a_row = cursor.fetchone()
+                if _a_row:
+                    attrition = str(int(_a_row[0] or 0))
+            except Exception as _fy_cnt_err:
+                print(f"[Default Metrics] FY counts calc skipped: {_fy_cnt_err}", flush=True)
+
         metrics_data = {
             "metric_1": {
                 "label": "Total Sales Revenue", 
