@@ -3536,6 +3536,8 @@ ORDER BY yr DESC"""
                                         _sp_row = cursor.fetchone()
                                         _sp_prev = float(_sp_row[0] or 0.0) if _sp_row else 0.0
                                         if _sp_prev > 0:
+                                            if current_year < 1000000 and _sp_prev >= 1000000:
+                                                _sp_prev = _sp_prev / 10000000.0
                                             previous_year = _sp_prev
                                             yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
                                             yoy_subtext = f"vs FY {prev_year_num}-{str(prev_year_num + 1)[-2:]} (Same Period)"
