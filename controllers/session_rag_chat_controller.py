@@ -4452,11 +4452,12 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             if not _batch:
                                                 continue
                                             _in_list = ", ".join(f"'{c.replace(chr(39), '')}'" for c in _batch)
+                                            _geo_schema = locals().get("active_schema") or locals().get("hana_schema") or locals().get("schema") or "SAP_S4"
                                             _geo_sql = (
                                                 f'SELECT LTRIM(cm."KUNNR", \'0\') AS k, MAX(tm."NAME") AS t, MAX(rm."region_name") AS r '
-                                                f'FROM "{active_schema}"."ZIVF_CustomerMaster_01_MD" cm '
-                                                f'LEFT JOIN "{active_schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") '
-                                                f'LEFT JOIN "{active_schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(rm."region_code") = TRIM(tm."REGIO") '
+                                                f'FROM "{_geo_schema}"."ZIVF_CustomerMaster_01_MD" cm '
+                                                f'LEFT JOIN "{_geo_schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") '
+                                                f'LEFT JOIN "{_geo_schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(rm."region_code") = TRIM(tm."REGIO") '
                                                 f'WHERE LTRIM(cm."KUNNR", \'0\') IN ({_in_list}) '
                                                 f'GROUP BY LTRIM(cm."KUNNR", \'0\')'
                                             )
