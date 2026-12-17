@@ -383,7 +383,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
     fys = list_fin_years(cursor, schema, start_2024, win_to)
     print(f"[Bulk Sync Tyre Sales] year-wise chunked: {len(fys)} financial years from {start_2024} (boundary {boundary})", flush=True)
 
-    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
     construction_case = """CASE TRIM(sd."CONSTUCTION")
                             WHEN '1' THEN 'Bias' WHEN '2' THEN 'Radial' WHEN '3' THEN 'Bias'
@@ -416,7 +416,7 @@ def _tyre_sales_hana_chunked(cursor, schema):
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), '') AS REGION_NAME,
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN') AS CUSTOMER_CATEGORY,
                 COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
-                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
+                COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
                 CAST(da."FIN_YEAR" AS INTEGER) AS SALES_YEAR,
                 ROUND(SUM(a.V), 2) AS TOTAL_SALES
             FROM (
@@ -435,16 +435,16 @@ def _tyre_sales_hana_chunked(cursor, schema):
             LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
             WHERE {get_tyre_sku_filter("sd")}
               AND (cat."CAT_CODE" IS NULL OR cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL'))
-              AND cat."CAT_DESC" IS NOT NULL
-              AND TRIM(cat."CAT_DESC") <> ''
-              AND TRIM(cat."CAT_DESC") <> '0'
+              AND cat."REP_CAT" IS NOT NULL
+              AND TRIM(cat."REP_CAT") <> ''
+              AND TRIM(cat."REP_CAT") <> '0'
             GROUP BY
                 COALESCE(NULLIF(TRIM(zm."P_ZONE"), ''), NULLIF(TRIM(tm."P_ZONE"), ''), NULLIF(TRIM(rm."zone_code"), ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_code"), ''), NULLIF(TRIM(tm."REGIO"), ''), NULLIF(cmd."BZIRK", ''), 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(rm."region_name"), ''), ''),
                 COALESCE(NULLIF(cmd."CH_TYPE", ''), 'UNKNOWN'),
                 COALESCE({construction_case}, 'UNKNOWN'),
-                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
+                COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
                 CAST(da."FIN_YEAR" AS INTEGER)
         """
         cursor.execute(sql)

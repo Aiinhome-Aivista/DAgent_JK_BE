@@ -281,7 +281,7 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
 
     hana_sql = f"""
     SELECT
-        cat."CAT_DESC" AS "category",
+        cat."REP_CAT" AS "category",
         ROUND(SUM(COALESCE(cs."NDP_VALUE", 0)) / 10000000, 2) AS "total_sales_cr",
         SUM(COALESCE(cs."TYRE_QTY", 0)) AS "total_tyre_quantity"
     FROM (
@@ -316,9 +316,9 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
     LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm
         ON (zm."P_ZONE" = COALESCE(NULLIF(TRIM(rm."zone_code"), ''), NULLIF(TRIM(tm."P_ZONE"), '')))
     WHERE {cust_filter}
-      AND cat."CAT_DESC" IS NOT NULL
-      AND TRIM(cat."CAT_DESC") <> ''
-      AND TRIM(cat."CAT_DESC") <> '0'
+      AND cat."REP_CAT" IS NOT NULL
+      AND TRIM(cat."REP_CAT") <> ''
+      AND TRIM(cat."REP_CAT") <> '0'
       AND cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL')
       AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
            OR zm."NAME" = ? OR zm."P_ZONE" = ?
@@ -327,7 +327,7 @@ def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=N
            OR rm."region_name" = ? OR rm."region_code" = ?
            OR UPPER(TRIM(rm."region_name")) = UPPER(TRIM(?)) OR UPPER(TRIM(rm."region_code")) = UPPER(TRIM(?))
            OR tm."REGIO" = ? OR UPPER(TRIM(tm."REGIO")) = UPPER(TRIM(?)))
-    GROUP BY cat."CAT_DESC"
+    GROUP BY cat."REP_CAT"
     HAVING SUM(COALESCE(cs."NDP_VALUE", 0)) > 0
     ORDER BY "total_sales_cr" DESC
     """
@@ -441,13 +441,13 @@ def get_category_sales_controller(get_db_connection):
                     if _tgt_yr.lower() == "all":
                         _tgt_yr = "2026"
                     _tgt_sql = (
-                        f'SELECT cat."CAT_DESC", '
+                        f'SELECT cat."REP_CAT", '
                         f'ROUND(SUM(COALESCE(t."PLAN_VALUE", 0)) / 10000000.0, 2) AS target_cr '
                         f'FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" t '
                         f'INNER JOIN (SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE" FROM "{schema}"."ZIVR_SKUMaster_01_TR" GROUP BY TRIM("MATNR")) sku ON TRIM(t."MATNR") = sku."MATNR" '
                         f'INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON sku."CAT_CODE" = TRIM(cat."CAT_CODE") '
                         f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) IN (SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = \'{_tgt_yr}\') '
-                        f'GROUP BY cat."CAT_DESC"'
+                        f'GROUP BY cat."REP_CAT"'
                     )
                     cursor.execute(_tgt_sql)
                     _tgt_map = {str(r[0]).strip().upper(): float(r[1] or 0) for r in cursor.fetchall() if r[0]}

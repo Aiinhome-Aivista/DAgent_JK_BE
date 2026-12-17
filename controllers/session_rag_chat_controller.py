@@ -291,7 +291,7 @@ def _get_fallback_cols_for_sap_view(view_name):
         ]
     elif "CATEGORYMASTER" in v:
         return [
-            "MANDT", "CAT_CODE", "CAT_DESC", "SEQ_NO", "MATNR", "SHORT_DESC",
+            "MANDT", "CAT_CODE", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC",
             "AVG_FLAG", "MATNR_VIK", "TGT_CATG", "STEN_LEN", "TTF_RATIO"
         ]
     elif "DAYATTRIBUTE" in v:
@@ -1430,7 +1430,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
        I."SKU" AS "SKU",
        M."MAKTX" AS "Material_Description",
        M."CAT_CODE" AS "CAT_CODE",
-       CAT."CAT_DESC" AS "Description"
+       CAT."REP_CAT" AS "Description"
    FROM "SAP_S4"."ZPVF_SD_SalesHistory_01_TR" I
    LEFT JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" C
        ON TRIM(LEADING '0' FROM C."KUNNR") = TRIM(LEADING '0' FROM I."dealer_code")
@@ -1995,7 +1995,7 @@ _SAP_HANA_EXACT_COLS = {
         "SP_CATG", "CAT_CODE_OLD", "STEN_LEN_SKU", "TYRE_MATNR", "STEUC", "NTGEW", "SKU_UNIT",
     ],
     "ZIVF_CategoryMaster_01_TR": [
-        "MANDT", "CAT_CODE", "CAT_DESC", "SEQ_NO", "MATNR", "SHORT_DESC", "AVG_FLAG",
+        "MANDT", "CAT_CODE", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC", "AVG_FLAG",
         "MATNR_VIK", "TGT_CATG", "STEN_LEN", "TTF_RATIO",
     ],
     "ZITR_DayAttribute_01_TR": [
@@ -2387,7 +2387,7 @@ def _build_business_map(table_cols, workspace_id):
             "label":    "category",
             "fact_key": "CAT_CODE",
             "dim_key":  "CAT_CODE",
-            "owns":     ["CAT_DESC", "SHORT_DESC"],
+            "owns":     ["REP_CAT", "SHORT_DESC"],
         },
         {
             "label":    "date",
@@ -2396,13 +2396,13 @@ def _build_business_map(table_cols, workspace_id):
             "owns":     ["WEEK", "YMONTH", "QTR", "FIN_YEAR", "CAL_YEAR"],
         }
     ]
-    PRODUCT_HIERARCHY = ["CAT_DESC", "CONSTUCTION", "TYRE_TYPE", "BRAND", "MAKTX", "CATEGORY", "CONSTRUCTION", "vehicle type"]
+    PRODUCT_HIERARCHY = ["REP_CAT", "CONSTUCTION", "TYRE_TYPE", "BRAND", "MAKTX", "CATEGORY", "CONSTRUCTION", "vehicle type"]
     COLUMN_SYNONYMS = {
-        "product category": "CAT_DESC", "category": "CAT_DESC", "categories": "CAT_DESC", "category name": "CAT_DESC",
+        "product category": "REP_CAT", "category": "REP_CAT", "categories": "REP_CAT", "category name": "REP_CAT",
         "construction": "CONSTUCTION", "tyre type": "TYRE_TYPE", "tire type": "TYRE_TYPE",
         "radial": "CONSTUCTION", "bias": "CONSTUCTION",
-        "scooter": "CAT_DESC", "motorcycle": "CAT_DESC", "bike": "CAT_DESC", "2 wheeler": "CAT_DESC", "3 wheeler": "CAT_DESC", "auto": "CAT_DESC",
-        "tbr": "CAT_DESC", "pcr": "CAT_DESC", "lcv": "CAT_DESC", "farm": "CAT_DESC", "otr": "CAT_DESC",
+        "scooter": "REP_CAT", "motorcycle": "REP_CAT", "bike": "REP_CAT", "2 wheeler": "REP_CAT", "3 wheeler": "REP_CAT", "auto": "REP_CAT",
+        "tbr": "REP_CAT", "pcr": "REP_CAT", "lcv": "REP_CAT", "farm": "REP_CAT", "otr": "REP_CAT",
         "replacement": "distribution_channel", "oem": "distribution_channel", "stu": "distribution_channel", "defense": "distribution_channel", "channel": "distribution_channel",
         "brand": "BRAND", "product": "MAKTX", "product name": "MAKTX", "product description": "MAKTX",
         "material": "MATNR", "material description": "MAKTX", "sku": "SKU",

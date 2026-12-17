@@ -291,11 +291,11 @@ def fetch_master_tyre_types(cursor, is_hana, schema, user_db):
         sql = f"""
             SELECT DISTINCT
                 TRIM(cat."CAT_CODE") AS CAT_CODE,
-                TRIM(cat."CAT_DESC") AS CAT_DESC,
+                TRIM(cat."REP_CAT") AS CAT_DESC,
                 cat."SEQ_NO"
             FROM "{schema}"."ZIVF_CategoryMaster_01_TR" cat
-            WHERE cat."CAT_DESC" IS NOT NULL
-              AND TRIM(cat."CAT_DESC") <> ''
+            WHERE cat."REP_CAT" IS NOT NULL
+              AND TRIM(cat."REP_CAT") <> ''
               AND cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL')
             ORDER BY cat."SEQ_NO" ASC, CAT_DESC ASC
         """
@@ -591,7 +591,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
     fys = list_fin_years(cursor, schema, "2024-01-01", win_to)
     print(f"[Bulk Sync Sales by Zone] year-wise chunked: {len(fys)} financial years (boundary {boundary})", flush=True)
 
-    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
     construction_case = """CASE TRIM(sd."CONSTUCTION")
                             WHEN '1' THEN 'Bias' WHEN '2' THEN 'Radial' WHEN '3' THEN 'Bias'
@@ -625,7 +625,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER) AS MONTH_NO,
                 COALESCE({construction_case}, 'UNKNOWN') AS CONSTRUCTION_TYPE,
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN') AS TYRE_TYPE,
-                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), 'UNKNOWN') AS TYRE_DESC,
+                COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), 'UNKNOWN') AS TYRE_DESC,
                 ROUND(SUM(a.V), 2) AS TOTAL_SALES,
                 ROUND(SUM(a.Q), 2) AS TOTAL_QUANTITY
             FROM (
@@ -652,7 +652,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                 CAST(SUBSTRING(da."REP_MONTH", 5, 2) AS INTEGER),
                 COALESCE({construction_case}, 'UNKNOWN'),
                 COALESCE(NULLIF(TRIM(cat."CAT_CODE"), ''), NULLIF(TRIM(sd."TYRE_TYPE"), ''), 'UNKNOWN'),
-                COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), 'UNKNOWN')
+                COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), 'UNKNOWN')
         """
         cursor.execute(sql)
         cols = [d[0] for d in cursor.description]

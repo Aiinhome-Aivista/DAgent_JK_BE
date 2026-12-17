@@ -224,12 +224,12 @@ def _compute_top_bottom_slice_hana(cursor, schema, dimension: str, days: int):
                  f'JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
         extra_filter = 'AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
     elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
-        entity_expr = 'TRIM(cat."CAT_DESC")'
+        entity_expr = 'TRIM(cat."REP_CAT")'
         joins = (f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=())}) sk ON sk.MATNR_T = a.SKU_T\n'
-                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."{cat_view}" GROUP BY TRIM("CAT_CODE")) cat ON sk."CAT_CODE" = cat."CAT_CODE"')
-        extra_filter = ('AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' '
-                        'AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
+        extra_filter = ('AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> \'\' '
+                        'AND UPPER(TRIM(cat."REP_CAT")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
     else:  # Materials
         entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
         joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'
@@ -454,12 +454,12 @@ def _compute_top_bottom_all_days_hana(cursor, schema: str, dimension: str, days_
                  f'JOIN "{schema}"."{reg_view}" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")')
         extra_filter = 'AND rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> \'\''
     elif dimension in ("Category", "Categories", "Tyres", "Tyre Types"):
-        entity_expr = 'TRIM(cat."CAT_DESC")'
+        entity_expr = 'TRIM(cat."REP_CAT")'
         joins = (f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=())}) sk ON sk.MATNR_T = a.SKU_T\n'
-                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+                 f'JOIN (SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."{cat_view}" GROUP BY TRIM("CAT_CODE")) cat ON sk."CAT_CODE" = cat."CAT_CODE"')
-        extra_filter = ('AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> \'\' '
-                        'AND UPPER(TRIM(cat."CAT_DESC")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
+        extra_filter = ('AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> \'\' '
+                        'AND UPPER(TRIM(cat."REP_CAT")) NOT IN (\'ALL\', \'UNKNOWN\', \'UNKNOWN TYRE\', \'NULL\', \'NONE\', \'0\')')
     else:
         entity_expr = 'COALESCE(NULLIF(TRIM(sk."MAKTX"), \'\'), NULLIF(TRIM(sk."PROD_TITLE"), \'\'), a.SKU_T)'
         joins = f'{cust}\nJOIN ({sku_dim_sql(schema, extra_columns=sku_cols)}) sk ON sk.MATNR_T = a.SKU_T'

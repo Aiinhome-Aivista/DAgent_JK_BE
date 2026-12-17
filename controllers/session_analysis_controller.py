@@ -2384,30 +2384,30 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
     if sku_view and cat_view:
         run("top_category", f"""
             SELECT
-                cat."CAT_DESC" AS category_name,
+                cat."REP_CAT" AS category_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
             FROM {sales_source} s
             {cust_join}
             INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
             INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
             {sales_where}
-            AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
-            GROUP BY cat."CAT_DESC"
+            AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> ''
+            GROUP BY cat."REP_CAT"
             ORDER BY revenue DESC
             LIMIT 1
         """)
 
         run("lowest_category", f"""
             SELECT
-                cat."CAT_DESC" AS category_name,
+                cat."REP_CAT" AS category_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
             FROM {sales_source} s
             {cust_join}
             INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
             INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
             {sales_where}
-            AND cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
-            GROUP BY cat."CAT_DESC"
+            AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> ''
+            GROUP BY cat."REP_CAT"
             HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
             ORDER BY revenue ASC
             LIMIT 1
@@ -2463,7 +2463,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             run("top_skus_by_category", f"""
                 WITH CatSKU AS (
                     SELECT 
-                        cat."CAT_DESC" AS category_name,
+                        cat."REP_CAT" AS category_name,
                         COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS sku_title,
                         SUM(COALESCE(s."invoice_value", 0)) AS sku_rev
                     FROM {_agg(sales_source_30d, ('dealer_code', 'SKU'), _w30)} s
@@ -2471,9 +2471,9 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE', 'CAT_CODE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
                     INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
                     -- Remove Non-Tyre SKUs: only Material Codes starting with '1'
-                    WHERE cat."CAT_DESC" IS NOT NULL AND TRIM(cat."CAT_DESC") <> ''
+                    WHERE cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> ''
                       AND TRIM(s."SKU") LIKE '1%'
-                    GROUP BY cat."CAT_DESC", COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
+                    GROUP BY cat."REP_CAT", COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
                 ),
                 CatTotals AS (
                     SELECT 
@@ -2512,7 +2512,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         run("top_customer", f"""
             SELECT
                 CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
-                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ' (Region: ' || TRIM(rm."region_name") || ')'
                     ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
                 END AS customer_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
@@ -2522,7 +2522,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
             {sales_where}
             GROUP BY CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
-                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ', ' || TRIM(rm."region_name")
+                    THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code")) || ' (Region: ' || TRIM(rm."region_name") || ')'
                     ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(s."dealer_code"))
                 END
             ORDER BY revenue DESC
@@ -2772,7 +2772,8 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                     ROUND((c.curr_rev - c.prev_rev) * 100.0 / NULLIF(c.prev_rev, 0), 2) AS decline_pct
                 FROM customer_30d c
                 LEFT JOIN {_cust_all} cm ON LTRIM(c."dealer_code", '0') = cm.KL
-                LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+                LEFT JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm_geo ON LTRIM(c."dealer_code", '0') = LTRIM(cm_geo."KUNNR", '0')
+                LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm_geo."BZIRK") = TRIM(tm."BZIRK")
                 LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
@@ -3866,7 +3867,7 @@ ALSO, generate a category-wise trend report as a "line_chart" visualization extr
 
 Return ONLY this JSON:
 {{
-  "report": "TITLE: <Create a descriptive business-focused title based on the data>\\n\\n### Executive Summary\\n<Write exactly 5 to 8 lines summarizing overall business performance across <total_days> days (<start_date> – Till Now), key trends, and main takeaways based purely on the data. If the latest month is ongoing/partial (MTD), state it clearly as Month-to-Date rather than a business decline.>\\n\\n### Key Business Insights\\n\\n**1. Overall Performance**\\n- **Total Revenue (Overall: <start_date> – Till Now, <total_days> Days)**: <Value in Cr> (Sales Value)\\n- **Total Quantity Sold (Overall: <start_date> – Till Now)**: <Value> units\\n- **Total Transactions (Overall: <start_date> – Till Now)**: <Value>\\n- **Average Invoice Value**: <Value>\\n- **Average Selling Price per Unit**: <Value>\\n\\n**2. Revenue Trend**\\n- **Highest Completed Sales Month**: <Value>\\n- **Current Ongoing Month (MTD)**: <Month Year> (Till Now: ₹<Value> Cr)\\n- **Monthly Trend Context**: <State growth between completed full months, or explain that current month is ongoing MTD up to Till Now>\\n\\n**3. Product Performance**\\n- **Top Category (Overall: <start_date> – Till Now)**: <Category name> (Sales Value: <Value in Cr>)\\n- **Top Construction Type (Overall: <start_date> – Till Now)**: <Construction type> (Sales Value: <Value in Cr>)\\n- **Top Product (Overall: <start_date> – Till Now)**: <Product name> (Sales Value: <Value in Cr>)\\n- **Lowest Selling Product (Overall: <start_date> – Till Now)**: <Product name> (Sales Value: <Value in Cr>)\\n\\n#### Top 5 SKUs by Top 5 Categories (Last 30 Days)\\n- **<Category 1>**: <Top 5 SKUs with Sales Value in Cr>\\n- **<Category 2>**: <Top 5 SKUs with Sales Value in Cr>\\n\\n**4. Customer Performance & Account Group Breakdown**\\n- **Top Customer (Overall: <start_date> – Till Now)**: <Customer name> (Sales Value: <Value in Cr>)\\n- **Top 5 Customers Combined Sales Value (Overall: <start_date> – Till Now)**: <Value in Cr>\\n- **Customer Concentration Risk**: <Value>\\n- **Top Account Group (Overall: <start_date> – Till Now)**: <Account group name> (Sales Value: <Value in Cr>, <Contribution %>)\\n\\n#### Account Group Breakdown (KTOKD: <start_date> – Till Now)\\n- **Dealers / Trade Network (Z001)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Institutional Customers (Z004)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Fleet Customers (Z009)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Traders & Retailers (Z015)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Government & PSU (Z006)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Govt Special Accounts (Z010)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Export / Overseas (Z003)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Heavy Equipment / OTR (Z007)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n\\n- **Top 5 Customers (Last 30 Days)**: <List of Top 5 customers with Sales Value in Cr>\\n- **Worst 5 Customers (Last 30 Days)**: <List of Worst 5 customers with Sales Value in Cr>\\n\\n**5. Customer Churn & Inactivity Risk (Last 30 Days)**\\n- **Accounts with >5% Sales Decline**: <Count of accounts declining >5% compared to prior 30 days>\\n- **Accounts with >10% Sales Decline**: <Count of accounts declining >10% compared to prior 30 days>\\n- **Steepest Sales Decline Accounts**: <List of worst performing accounts with decline percentage>\\n- **High-Risk Inactive Accounts (₹2L+ Historical Billing)**: <Count of zero-billing accounts>\\n- **Zero-Sale Active Counters**: <Count of counters with 0 tyre units in the last 30 days>\\n\\n**6. Geography Performance**\\n- **Top Zone (Overall: <start_date> – Till Now)**: <Zone name> (Sales Value: <Value in Cr>)\\n- **Top Region (Overall: <start_date> – Till Now)**: <Region name> (Sales Value: <Value in Cr>)\\n- **Top Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value: <Value in Cr>)\\n- **Lowest Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value: <Value in Cr>)\\n- **Top 5 Territories (Last 30 Days)**: <List of top 5 territories with Sales Value in Cr>\\n- **Worst 5 Territories (Last 30 Days)**: <List of lowest 5 territories with Sales Value in Cr>\\n- **Top 5 Regions (Last 30 Days)**: <List of top 5 regions with Sales Value in Cr>\\n- **Worst 5 Regions (Last 30 Days)**: <List of lowest 5 regions with Sales Value in Cr>\\n\\n**7. Distribution**\\n- **Replacement Channel Revenue (Overall: <start_date> – Till Now)**: <Sales Value with contribution %>\\n\\n**8. Target Performance**\\n- **Total Target Value (Overall: <start_date> – Till Now)**: <Value in Cr>\\n- **Overall Achievement %**: <Value>\\n- **Target Shortfall (Overall: <start_date> – Till Now)**: <Shortfall Value in Cr>\\n- **Quantity Achievement %**: <Value>\\n- **Top Target Shortfall Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value Shortfall: <Value in Cr>, <Achievement %>)\\n\\n### Business Risks\\n- <Data-driven Risk 1 (e.g. High customer concentration)>\\n- <Data-driven Risk 2 (e.g. High discount dependency)>\\n- <Data-driven Risk 3>\\n\\n### Actionable Recommendations\\n- <Data-driven Recommendation 1 (e.g. Improve sales in low-performing territories)>\\n- <Data-driven Recommendation 2 (e.g. Reduce dependency on top customers)>\\n- <Data-driven Recommendation 3>",
+  "report": "TITLE: <Create a descriptive business-focused title based on the data>\\n\\n### Executive Summary\\n<Write exactly 5 to 8 lines summarizing overall business performance across <total_days> days (<start_date> – Till Now), key trends, and main takeaways based purely on the data. If the latest month is ongoing/partial (MTD), state it clearly as Month-to-Date rather than a business decline.>\\n\\n### Key Business Insights\\n\\n**1. Overall Performance**\\n- **Total Revenue (Overall: <start_date> – Till Now, <total_days> Days)**: <Value in Cr> (Sales Value)\\n- **Total Quantity Sold (Overall: <start_date> – Till Now)**: <Value> units\\n- **Total Transactions (Overall: <start_date> – Till Now)**: <Value>\\n- **Average Invoice Value**: <Value>\\n- **Average Selling Price per Unit**: <Value>\\n\\n**2. Revenue Trend**\\n- **Highest Completed Sales Month**: <Value>\\n- **Current Ongoing Month (MTD)**: <Month Year> (Till Now: ₹<Value> Cr)\\n- **Monthly Trend Context**: <State growth between completed full months, or explain that current month is ongoing MTD up to Till Now>\\n\\n**3. Product Performance**\\n- **Top Category (Overall: <start_date> – Till Now)**: <Category name> (Sales Value: <Value in Cr>)\\n- **Top Construction Type (Overall: <start_date> – Till Now)**: <Construction type> (Sales Value: <Value in Cr>)\\n- **Top Product (Overall: <start_date> – Till Now)**: <Product name> (Sales Value: <Value in Cr>)\\n- **Lowest Selling Product (Overall: <start_date> – Till Now)**: <Product name> (Sales Value: <Value in Cr>)\\n\\n#### Top 5 SKUs by Top 5 Categories (Last 30 Days)\\n- **<Category 1>**: <Top 5 SKUs with Sales Value in Cr>\\n- **<Category 2>**: <Top 5 SKUs with Sales Value in Cr>\\n\\n**4. Customer Performance & Account Group Breakdown**\\n- **Top Customer (Overall: <start_date> – Till Now)**: <Customer name> (Sales Value: <Value in Cr>)\\n- **Top 5 Customers Combined Sales Value (Overall: <start_date> – Till Now)**: <Value in Cr>\\n- **Customer Concentration Risk**: <Value>\\n- **Top Account Group (Overall: <start_date> – Till Now)**: <Account group name> (Sales Value: <Value in Cr>, <Contribution %>)\\n\\n#### Account Group Breakdown (KTOKD: <start_date> – Till Now)\\n- **Dealers / Trade Network (Z001)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Institutional Customers (Z004)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Fleet Customers (Z009)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Traders & Retailers (Z015)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Government & PSU (Z006)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Govt Special Accounts (Z010)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Export / Overseas (Z003)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n- **Heavy Equipment / OTR (Z007)**: <Active customers count>, Sales Value <Value in Cr>, <Units count> units, <Contribution %> contribution\\n\\n- **Top 5 Customers (Last 30 Days)**: <List of Top 5 customers with Sales Value in Cr>\\n- **Worst 5 Customers (Last 30 Days)**: <List of Worst 5 customers with Sales Value in Cr>\\n\\n**5. Customer Churn & Inactivity Risk (Last 30 Days)**\\n- **Accounts with >5% Sales Decline**: <Count of accounts declining >5% compared to prior 30 days>\\n- **Accounts with >10% Sales Decline**: <Count of accounts declining >10% compared to prior 30 days>\\n- **Steepest Sales Decline Accounts**: <List of worst performing accounts with decline percentage>\\n- **High-Risk Inactive Accounts (₹2L+ Historical Billing)**: <Count of zero-billing accounts>\\n- **Zero-Sale Active Counters**: <Count of counters with 0 tyre units in the last 30 days>\\n\\n**6. Geography Performance**\\n- **Top Zone (Overall: <start_date> – Till Now)**: <Zone name> (Sales Value: <Value in Cr>)\\n- **Top Region (Overall: <start_date> – Till Now)**: <Region name> (Sales Value: <Value in Cr>)\\n- **Top Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value: <Value in Cr>)\\n- **Lowest Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value: <Value in Cr>)\\n- **Top 5 Territories (Last 30 Days)**: <List of top 5 territories with Sales Value in Cr>\\n- **Worst 5 Territories (Last 30 Days)**: <List of lowest 5 territories with Sales Value in Cr>\\n- **Top 5 Regions (Last 30 Days)**: <List of top 5 regions with Sales Value in Cr>\\n- **Worst 5 Regions (Last 30 Days)**: <List of lowest 5 regions with Sales Value in Cr>\\n\\n**7. Distribution**\\n- **Replacement Channel Revenue (Overall: <start_date> – Till Now)**: <Sales Value with contribution %>\\n\\n**8. Target Performance**\\n- **Total Target Value (Overall: <start_date> – Till Now)**: <Value in Cr>\\n- **Overall Achievement %**: <Value>\\n- **Target Shortfall (Overall: <start_date> – Till Now)**: <Shortfall Value in Cr>\\n- **Quantity Achievement %**: <Value>\\n- **Top Target Shortfall Territory (Overall: <start_date> – Till Now)**: <Territory name> (Sales Value Shortfall: <Value in Cr>, <Achievement %>)\\n\\n### Business Risks\\n- <Data-driven Risk 1 (e.g. High customer concentration)>\\n- <Data-driven Risk 2 (e.g. High discount dependency)>\\n- <Data-driven Risk 3>\\n\\n### Actionable Recommendations (<start_date> – Till Now)\\n- **Strengthen Customer Diversification**: <Data-driven recommendation based on top 5 customers and mid-tier accounts>\\n- **Address Geographic Disparities**: <Data-driven recommendation based on worst-performing regions>\\n- **Optimize Target Achievement**: <Data-driven recommendation based on territories with highest target shortfall>\\n- **Revitalize Inactive Accounts**: <Data-driven recommendation based on high-risk inactive accounts and declining accounts>",
   "follow_up_questions": ["What ...?", "What ...?", "What ...?", "What ...?", "What ...?"],
   "visualizations": [
     {{

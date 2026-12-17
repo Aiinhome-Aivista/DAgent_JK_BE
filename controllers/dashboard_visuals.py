@@ -1297,7 +1297,7 @@ def sales_by_zone_data_controller(get_db_connection):
                         SELECT 1 FROM "{schema}"."{sku_tbl}" SKU
                         LEFT JOIN "{schema}"."{cat_tbl}" CAT ON CAT."CAT_CODE" = SKU."CAT_CODE"
                         WHERE SKU."MATNR" = S."SKU"
-                          AND (CAT."CAT_DESC" = '{v_val}' OR SKU."CAT_CODE" = '{v_val}' OR SKU."TT_TYPE" = '{v_val}')
+                          AND (CAT."REP_CAT" = '{v_val}' OR SKU."CAT_CODE" = '{v_val}' OR SKU."TT_TYPE" = '{v_val}')
                     )""")
 
                 # Cancelled invoices exclusion
@@ -3100,7 +3100,7 @@ def default_dashboard_metrics_controller(get_db_connection):
                         sku_mat2 = check_col(table_columns.get(sku_tbl, {}), ["matnr", "sku", "material"]) or "MATNR"
                         sku_cat2 = check_col(table_columns.get(sku_tbl, {}), ["cat_code", "catcode", "category_code", "category"]) or "CAT_CODE"
                         cat_code2 = check_col(table_columns.get(cat_tbl, {}), ["cat_code", "catcode", "category_code"]) or "CAT_CODE"
-                        cat_desc2 = check_col(table_columns.get(cat_tbl, {}), ["cat_desc", "catdesc", "category_desc", "category_name", "cat_name"]) or "CAT_DESC"
+                        cat_desc2 = check_col(table_columns.get(cat_tbl, {}), ["cat_desc", "catdesc", "category_desc", "category_name", "cat_name"]) or "REP_CAT"
 
                         from helper.sap_connection import get_rolling_sales_boundary
                         from helper.sales_filter_helper import prime_cancel_columns, sku_dim_sql, get_tyre_sku_filter
@@ -3624,7 +3624,7 @@ ORDER BY yr DESC"""
         if year_param and cleaned_months and filter_subtext:
             new_dealer_subtext = f"Onboarded in {filter_subtext}"
         else:
-            new_dealer_subtext = f"Onboarded in {target_yr_str}"
+            new_dealer_subtext = f"Onboarded in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if str(target_yr_str).isdigit() else f"Onboarded in {target_yr_str}"
 
         if is_hana and curr_sales_tbl and hist_sales_tbl:
             # ── Dedicated Optimized SAP HANA Path ──
@@ -3842,10 +3842,10 @@ ORDER BY yr DESC"""
                                 att_row = fetchone_dict(cursor)
                                 if att_row and att_row.get("att_cnt") is not None:
                                     attrition = str(att_row["att_cnt"])
-                                    att_subtext = f"Inactive in {target_yr_str}"
+                                    att_subtext = f"Inactive in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if str(target_yr_str).isdigit() else f"Inactive in {target_yr_str}"
                                 else:
                                     attrition = "0"
-                                    att_subtext = f"Inactive in {target_yr_str}"
+                                    att_subtext = f"Inactive in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if str(target_yr_str).isdigit() else f"Inactive in {target_yr_str}"
                             except Exception as att_e:
                                 attrition = "0"
                                 att_subtext = f"Inactive in {target_yr_str}"
@@ -4192,7 +4192,7 @@ ORDER BY yr DESC"""
         # 12. New Dealer (Onboarded in current operational year, e.g. 2026)
         target_yr_str = str(current_year_num) if current_year_num else str(datetime.now().year)
         if new_dealer_val == "N/A":
-            new_dealer_subtext = f"Onboarded in {target_yr_str}"
+            new_dealer_subtext = f"Onboarded in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if str(target_yr_str).isdigit() else f"Onboarded in {target_yr_str}"
         if cust_tbl and new_dealer_val in ("N/A", "0"):
             erdat_col = check_col(table_columns[cust_tbl], ["erdat", "created_date", "fs_bill_dt", "first_bill_date"])
             klabc_col = check_col(table_columns[cust_tbl], ["klabc"])
@@ -4245,7 +4245,7 @@ ORDER BY yr DESC"""
                 row_nd = fetchone_dict(cursor)
                 if row_nd and row_nd.get("nd_count") is not None and int(row_nd["nd_count"]) > 0:
                     new_dealer_val = str(row_nd["nd_count"])
-                    new_dealer_subtext = f"Onboarded in {target_yr_str}"
+                    new_dealer_subtext = f"Onboarded in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if str(target_yr_str).isdigit() else f"Onboarded in {target_yr_str}"
             except Exception:
                 pass
 
@@ -4400,21 +4400,58 @@ ORDER BY yr DESC"""
                 kpi3_val = f"#{terr_rank}" if terr_rank else "#1"
                 kpi3_subtext = f"Position in {reg_disp}"
 
+        mtd_rev_val = None
+        mtd_rev_sub = "Current Month MTD"
+        if is_hana and not is_filtered:
+            try:
+                _mtd_sql = f"""
+                    SELECT
+                        ROUND(SUM(COALESCE(s."ndp_value", 0)) / 10000000.0, 2) AS mtd_cr,
+                        MAX(da."REP_MONTH") AS rep_m
+                    FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR" s
+                    INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                    INNER JOIN "{user_db}"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(TRIM(TO_VARCHAR(s."dealer_code")), '0') = LTRIM(TRIM(TO_VARCHAR(cm."KUNNR")), '0')
+                    WHERE da."REP_MONTH" = (
+                        SELECT MAX(da2."REP_MONTH")
+                        FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR" s2
+                        INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da2 ON s2."invoice_date" = da2."Date_"
+                    )
+                      AND s."distribution_channel" IN ('10', '50') AND s."SPART" IN ('10', '20')
+                      AND ((s."distribution_channel" = '10' AND COALESCE(NULLIF(TRIM(s."LAND1"), ''), 'IN') IN ('IN', 'NP', 'BT')) OR (s."distribution_channel" = '50' AND TRIM(s."LAND1") IN ('NP', 'BT')))
+                      AND COALESCE(s."indicator_cancel", '') <> 'X'
+                      AND COALESCE(cm."KLABC", '') <> 'X'
+                """
+                cursor.execute(_mtd_sql)
+                _mtd_r = cursor.fetchone()
+                if _mtd_r and _mtd_r[0] is not None:
+                    mtd_rev_val = f"₹{float(_mtd_r[0]):,.2f} Cr"
+                    _rm = str(_mtd_r[1] or "").strip()
+                    if len(_rm) == 6 and _rm.isdigit():
+                        import calendar as _cal
+                        mtd_rev_sub = f"{_cal.month_abbr[int(_rm[4:6])]} {_rm[:4]} MTD"
+            except Exception as _mtd_err:
+                print(f"[Default Metrics] MTD calc skipped: {_mtd_err}", flush=True)
+
         metrics_data = {
             "metric_1": {
                 "label": "Total Sales Revenue", 
                 "value": formatted_revenue, 
                 "subtext": rev_subtext
             },
+            **({"metric_17": {
+                "label": "MTD Sales Revenue",
+                "value": mtd_rev_val,
+                "subtext": mtd_rev_sub
+            }} if mtd_rev_val else {}),
             "metric_2": {
-                "label": "Top Performing Tyre", 
+                "label": "Top Performing Tyre Category", 
                 "value": str(top_tyre), 
-                "subtext": "Highest revenue generator"
+                "subtext": f"Highest revenue generator (FY {current_year_num}-{str(current_year_num + 1)[-2:]})" if current_year_num else "Highest revenue generator"
             },
             "metric_3": {
                 "label": kpi3_label, 
                 "value": str(kpi3_val), 
-                "subtext": kpi3_subtext
+                "subtext": f"{kpi3_subtext} (FY {current_year_num}-{str(current_year_num + 1)[-2:]})" if (not is_filtered and current_year_num) else kpi3_subtext
             },
             "metric_4": {
                 "label": "Year-over-Year Growth", 
@@ -4423,8 +4460,7 @@ ORDER BY yr DESC"""
             },
             "metric_5": {"label": "Achievement", "value": achievement_val, "subtext": ach_subtext},
             "metric_6": {"label": "Sales Target", "value": sales_target_val, "subtext": target_subtext},
-            "metric_7": {"label": "Sales Actual", "value": formatted_actual, "subtext": actual_subtext},
-            "metric_10": {"label": "Billing Scope", "value": billing_scope, "subtext": f"Billed in {filter_subtext}" if (cleaned_months and filter_subtext) else (f"Billed in {target_yr_str}" if target_yr_str else "Customers billed")},
+            "metric_10": {"label": "Billing Scope", "value": billing_scope, "subtext": f"Billed in {filter_subtext}" if (cleaned_months and filter_subtext) else (f"Billed in FY {target_yr_str}-{str(int(target_yr_str) + 1)[-2:]}" if (target_yr_str and str(target_yr_str).isdigit()) else "Customers billed")},
             "metric_11": {"label": "Dealer Spread", "value": dealer_spread, "subtext": "Active dealers"},
             "metric_15": {"label": "New Dealer", "value": new_dealer_val, "subtext": new_dealer_subtext},
             "metric_16": {"label": "Attrition", "value": attrition, "subtext": att_subtext}
@@ -4579,7 +4615,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
     print(f"[Bulk Sync Key Metrics] year-wise chunked: {len(fys)} financial years "
           f"(window {win_from_s}..{win_to_s}, boundary {boundary})", flush=True)
 
-    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("CAT_DESC") AS "CAT_DESC" '
+    cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
 
     def _per_fy_top(maps, key_fn):
@@ -4617,7 +4653,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
 
         tyre_sql = f"""
             SELECT a.FY, a.YR, a.MO,
-                   COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) AS TT,
+                   COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) AS TT,
                    ROUND(SUM(a.V) / 10000000, 2) AS TOTAL_REV
             FROM (
                 SELECT da.FY AS FY, da.YR AS YR, da.MO AS MO, x."SKU" AS SKU, SUM(COALESCE(x."ndp_value", 0)) AS V
@@ -4628,8 +4664,8 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
             INNER JOIN ({sku_dim_sql(schema)}) sd ON sd.MATNR_T = TRIM(a.SKU)
             LEFT JOIN ({cat_dedup}) cat ON cat."CAT_CODE" = sd."CAT_CODE"
             WHERE {get_tyre_sku_filter("sd")}
-              AND COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) IS NOT NULL
-            GROUP BY a.FY, a.YR, a.MO, COALESCE(NULLIF(TRIM(cat."CAT_DESC"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0'))
+              AND COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0')) IS NOT NULL
+            GROUP BY a.FY, a.YR, a.MO, COALESCE(NULLIF(TRIM(cat."REP_CAT"), ''), NULLIF(NULLIF(TRIM(sd."TYRE_TYPE"), ''), '0'))
         """
         cursor.execute(tyre_sql)
         tyre_rows = cursor.fetchall()
@@ -4944,13 +4980,13 @@ def bulk_sync_key_metrics_permutations(mysql_conn, session_id: str, user_id=None
                 kpis_obj["metric_15"] = {
                     "label": "New Dealer",
                     "value": str(year_new_dealer[yr_num]),
-                    "subtext": f"Onboarded in {yr_num}",
+                    "subtext": f"Onboarded in FY {yr_num}-{str(yr_num + 1)[-2:]}",
                 }
             if yr_num in fin_year_attrition:
                 kpis_obj["metric_16"] = {
                     "label": "Attrition",
                     "value": str(fin_year_attrition[yr_num]),
-                    "subtext": f"Inactive in {yr_num}",
+                    "subtext": f"Inactive in FY {yr_num}-{str(yr_num + 1)[-2:]}",
                 }
 
         # Default Total Sales Revenue should be for the current/latest FY (e.g. FY 2026)
