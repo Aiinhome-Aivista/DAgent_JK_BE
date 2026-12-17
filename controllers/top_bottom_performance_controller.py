@@ -281,12 +281,12 @@ def _build_dimension_agg_sql(schema: str, dimension: str, d_from: str, d_to: str
 def _compute_top_bottom_range_hana(cursor, schema: str, dimension: str, d_from: str, d_to: str, boundary=None):
     """Memory-safe Top 10 & Bottom 10 over an arbitrary date range [d_from .. d_to], chunked per REP_MONTH if > 40 days."""
     from datetime import datetime as _dt
-    from helper.sales_filter_helper import list_rep_months, prime_cancel_columns, active_dealer_cond, get_current_sales_boundary
-    from helper.sap_connection import sanitize_and_execute_hana
+    from helper.sales_filter_helper import list_rep_months, prime_cancel_columns, active_dealer_cond
+    from helper.sap_connection import sanitize_and_execute_hana, get_rolling_sales_boundary
 
     prime_cancel_columns(cursor, schema)
     if boundary is None:
-        boundary = get_current_sales_boundary(cursor, schema)
+        boundary = get_rolling_sales_boundary(cursor, schema)
     dealer_cond = active_dealer_cond(schema, "s")
 
     span_days = (_dt.strptime(d_to, "%Y-%m-%d").date() - _dt.strptime(d_from, "%Y-%m-%d").date()).days
@@ -666,13 +666,13 @@ def bulk_sync_top_bottom_performance(mysql_conn, session_id: str, user_id=None):
         anchor_str = None
         if is_hana:
             from datetime import date, datetime as _dt, timedelta
-            from helper.sales_filter_helper import get_current_sales_boundary
+            from helper.sap_connection import get_rolling_sales_boundary
             anchor_str = _get_anchor_date(source_cursor, sap_schema)
             anchor_dt_obj = _dt.strptime(anchor_str, "%Y-%m-%d").date() if anchor_str else (date.today() - timedelta(days=1))
             anchor_str = anchor_dt_obj.strftime("%Y-%m-%d")
             period_bounds = _resolve_period_bounds(source_cursor, sap_schema, anchor_dt_obj)
             rep_month_start = period_bounds.get("month") or _resolve_rep_month_start(source_cursor, sap_schema, anchor_dt_obj)
-            cs_boundary = get_current_sales_boundary(source_cursor, sap_schema)
+            cs_boundary = get_rolling_sales_boundary(source_cursor, sap_schema)
         else:
             cs_boundary = None
 
