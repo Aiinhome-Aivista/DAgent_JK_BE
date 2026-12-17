@@ -4437,6 +4437,41 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 else:
                                     sql_results = [dict(r) for r in rows]
                             print(f"[SQL_EXEC] Dictionary mapping done. sql_results count = {len(sql_results)}")
+                            # Dynamic customer geo enrichment: ensure TERRITORY_NAME and REGION_NAME are always present for customer rows
+                            if sql_results and isinstance(sql_results[0], dict):
+                                _keys_low = {k.lower(): k for k in sql_results[0].keys()}
+                                _code_key = _keys_low.get("customer_code") or _keys_low.get("dealer_code")
+                                _has_terr = "territory_name" in _keys_low
+                                _has_reg = "region_name" in _keys_low
+                                if _code_key and (not _has_terr or not _has_reg) and target_db_type == "sap_hana" and cur_sql:
+                                    try:
+                                        _codes = list({str(r.get(_code_key) or "").strip().lstrip("0") for r in sql_results if r.get(_code_key)})
+                                        _geo_map = {}
+                                        for _i in range(0, len(_codes), 500):
+                                            _batch = [c for c in _codes[_i:_i + 500] if c]
+                                            if not _batch:
+                                                continue
+                                            _in_list = ", ".join(f"'{c.replace(chr(39), '')}'" for c in _batch)
+                                            _geo_sql = (
+                                                f'SELECT LTRIM(cm."KUNNR", \'0\') AS k, MAX(tm."NAME") AS t, MAX(rm."region_name") AS r '
+                                                f'FROM "{active_schema}"."ZIVF_CustomerMaster_01_MD" cm '
+                                                f'LEFT JOIN "{active_schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") '
+                                                f'LEFT JOIN "{active_schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(rm."region_code") = TRIM(tm."REGIO") '
+                                                f'WHERE LTRIM(cm."KUNNR", \'0\') IN ({_in_list}) '
+                                                f'GROUP BY LTRIM(cm."KUNNR", \'0\')'
+                                            )
+                                            cur_sql.execute(_geo_sql)
+                                            for _gr in cur_sql.fetchall():
+                                                _geo_map[str(_gr[0]).strip()] = (_gr[1], _gr[2])
+                                        for _row in sql_results:
+                                            _ck = str(_row.get(_code_key) or "").strip().lstrip("0")
+                                            _t_val, _r_val = _geo_map.get(_ck, (None, None))
+                                            if not _has_terr:
+                                                _row["TERRITORY_NAME"] = _t_val
+                                            if not _has_reg:
+                                                _row["REGION_NAME"] = _r_val
+                                    except Exception as _geo_err:
+                                        print(f"[SQL_EXEC] Geo enrichment skipped: {_geo_err}")
                             # Deterministic zone filter: if user asked about specific zones (e.g. "East vs West")
                             # and SQL returned all zones, filter sql_results so text, charts, and table stay aligned.
                             if sql_results and isinstance(sql_results[0], dict):
