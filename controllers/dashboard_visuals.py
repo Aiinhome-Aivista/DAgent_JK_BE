@@ -4484,7 +4484,7 @@ ORDER BY yr DESC"""
                 """)
                 _n_row = cursor.fetchone()
                 if _n_row:
-                    new_dealer = str(int(_n_row[0] or 0))
+                    new_dealer_val = str(int(_n_row[0] or 0))
 
                 cursor.execute(f"""
                     SELECT COUNT(DISTINCT p.dlr) FROM (
