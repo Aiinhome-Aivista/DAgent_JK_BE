@@ -3520,8 +3520,34 @@ ORDER BY yr DESC"""
                             prev_year_num = int(prev_year_row["yr"])
 
                             if previous_year > 0:
-                                yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
-                                yoy_subtext = f"Compared to {prev_year_num}"
+                                # Compare ongoing FY YTD against same period in previous FY
+                                try:
+                                    if not is_filtered:
+                                        _same_period_sql = f"""
+                                            SELECT SUM(COALESCE(s."ndp_value", 0))
+                                            FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR" s
+                                            INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
+                                            WHERE CAST(da."FIN_YEAR" AS INT) = {prev_year_num}
+                                              AND s."invoice_date" <= ADD_YEARS((SELECT MAX("invoice_date") FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"), -1)
+                                              AND s."distribution_channel" IN ('10', '50') AND s."SPART" IN ('10', '20')
+                                              AND COALESCE(s."indicator_cancel", '') <> 'X'
+                                        """
+                                        cursor.execute(_same_period_sql)
+                                        _sp_row = cursor.fetchone()
+                                        _sp_prev = float(_sp_row[0] or 0.0) if _sp_row else 0.0
+                                        if _sp_prev > 0:
+                                            previous_year = _sp_prev
+                                            yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
+                                            yoy_subtext = f"vs FY {prev_year_num}-{str(prev_year_num + 1)[-2:]} (Same Period)"
+                                        else:
+                                            yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
+                                            yoy_subtext = f"Compared to FY {prev_year_num}-{str(prev_year_num + 1)[-2:]}"
+                                    else:
+                                        yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
+                                        yoy_subtext = f"Compared to FY {prev_year_num}-{str(prev_year_num + 1)[-2:]}"
+                                except Exception:
+                                    yoy = round(((current_year - previous_year) / previous_year) * 100, 2)
+                                    yoy_subtext = f"Compared to FY {prev_year_num}-{str(prev_year_num + 1)[-2:]}"
                             else:
                                 yoy_subtext = f"{current_year_num} sales only"
                         else:
