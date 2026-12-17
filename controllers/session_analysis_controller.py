@@ -2755,12 +2755,17 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             ),
             decline_ranked AS (
                 SELECT 
-                    COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(c."dealer_code")) AS customer_name,
+                    CASE WHEN NULLIF(TRIM(rm."region_name"), '') IS NOT NULL
+                        THEN COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(c."dealer_code")) || ', ' || TRIM(rm."region_name")
+                        ELSE COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(c."dealer_code"))
+                    END AS customer_name,
                     ROUND(c.curr_rev / 10000000.0, 2) AS current_30d_rev_cr,
                     ROUND(c.prev_rev / 10000000.0, 2) AS prev_30d_rev_cr,
                     ROUND((c.curr_rev - c.prev_rev) * 100.0 / NULLIF(c.prev_rev, 0), 2) AS decline_pct
                 FROM customer_30d c
                 LEFT JOIN {_cust_all} cm ON LTRIM(c."dealer_code", '0') = cm.KL
+                LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+                LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
                 WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
             )
             SELECT 
