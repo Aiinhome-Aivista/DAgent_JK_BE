@@ -195,15 +195,18 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
                 cname = r.get("category_name")
                 cr = float(r.get("total_sales_cr") or 0.0)
                 qty = float(r.get("total_tyre_quantity") or 0.0)
+                v_ach = float(r.get("val_ach_pct") or 0.0)
             else:
                 cname = r[0]
                 cr = float(r[1] or 0.0)
                 qty = float(r[2] or 0.0)
+                v_ach = float(r[3] or 0.0) if len(r) > 3 else 0.0
             if cname and str(cname).strip() not in ('0', '', 'Z'):
                 res_list.append({
                     "category": str(cname).strip(),
                     "total_sales_cr": cr,
-                    "total_tyre_quantity": qty
+                    "total_tyre_quantity": qty,
+                    "val_ach_pct": v_ach
                 })
         return {"data": res_list, "_last_synced_at": str(last_sync) if last_sync else None}
     except Exception as e:
