@@ -72,6 +72,15 @@ def ensure_category_sales_table(conn):
                 cur.execute("ALTER TABLE `dashboard_category_sales` ADD COLUMN `total_tyre_quantity` DECIMAL(18, 2) NOT NULL DEFAULT 0.00 AFTER `total_sales_cr`")
             except Exception:
                 pass
+        for _col in ("val_ach_pct", "qty_ach_pct"):
+            try:
+                cur.execute(f"SELECT {_col} FROM `dashboard_category_sales` LIMIT 1")
+                cur.fetchall()
+            except Exception:
+                try:
+                    cur.execute(f"ALTER TABLE `dashboard_category_sales` ADD COLUMN `{_col}` DECIMAL(10, 2) NOT NULL DEFAULT 0.00")
+                except Exception:
+                    pass
         # Check if year_val column exists, if not add it
         try:
             cur.execute("SELECT year_val FROM `dashboard_category_sales` LIMIT 1")
@@ -167,7 +176,7 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
     try:
         cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
         cur.execute("""
-            SELECT category_name, total_sales_cr, total_tyre_quantity, last_synced_at
+            SELECT category_name, total_sales_cr, total_tyre_quantity, val_ach_pct, qty_ach_pct, last_synced_at
             FROM `dashboard_category_sales`
             WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s
               AND category_name NOT IN ('0', '', 'Z')
@@ -422,6 +431,29 @@ def get_category_sales_controller(get_db_connection):
             cursor = hana_conn.cursor()
             fy_label = get_current_fy_label(cursor, schema)
             results = calculate_category_sales_hana(cursor, schema, zone=zone, year=year, region=region)
+            if results:
+                try:
+                    _tgt_yr = str(year or "").strip() or "2026"
+                    if _tgt_yr.lower() == "all":
+                        _tgt_yr = "2026"
+                    _tgt_sql = (
+                        f'SELECT cat."CAT_DESC", '
+                        f'ROUND(SUM(COALESCE(t."PLAN_VALUE", 0)) / 10000000.0, 2) AS target_cr '
+                        f'FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" t '
+                        f'INNER JOIN (SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE" FROM "{schema}"."ZIVR_SKUMaster_01_TR" GROUP BY TRIM("MATNR")) sku ON TRIM(t."MATNR") = sku."MATNR" '
+                        f'INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON sku."CAT_CODE" = TRIM(cat."CAT_CODE") '
+                        f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) IN (SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = \'{_tgt_yr}\') '
+                        f'GROUP BY cat."CAT_DESC"'
+                    )
+                    cursor.execute(_tgt_sql)
+                    _tgt_map = {str(r[0]).strip().upper(): float(r[1] or 0) for r in cursor.fetchall() if r[0]}
+                    for _item in results:
+                        _cat_k = str(_item.get("category") or "").strip().upper()
+                        _t_cr = _tgt_map.get(_cat_k, 0.0)
+                        _a_cr = float(_item.get("total_sales_cr") or 0)
+                        _item["val_ach_pct"] = round((_a_cr / _t_cr) * 100, 2) if _t_cr > 0 else 0.0
+                except Exception as _ach_err:
+                    print(f"[Category Sales] Ach % calc skipped: {_ach_err}", flush=True)
             cursor.close()
         else:
             cursor = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
