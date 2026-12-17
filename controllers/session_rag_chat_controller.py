@@ -4443,7 +4443,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 _code_key = _keys_low.get("customer_code") or _keys_low.get("dealer_code")
                                 _has_terr = "territory_name" in _keys_low
                                 _has_reg = "region_name" in _keys_low
-                                if _code_key and (not _has_terr or not _has_reg) and target_db_type == "sap_hana" and cur_sql:
+                                if _code_key and (not _has_terr or not _has_reg) and cur_sql:
                                     try:
                                         _codes = list({str(r.get(_code_key) or "").strip().lstrip("0") for r in sql_results if r.get(_code_key)})
                                         _geo_map = {}
