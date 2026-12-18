@@ -473,8 +473,8 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
    CRITICAL SAP HANA CASING FOR FACT COLUMNS (MUST USE DOUBLE QUOTES):
    "invoice_number", "invoice_date", "plant", "dealer_code", "ship_to_party", "SKU", "batch", "volume", "Tyre_Quantity", "ndp_value", "old_code", "invoice_value", "total_discount", "gst", "taxable_value", "FKART", "BILL_TYPE", "distribution_channel", "indicator_cancel".
    - Customer Master: ZIVF_CustomerMaster_01_MD (~69,104 rows, columns UPPERCASE). When ranking or listing customers/dealers (Top N, Worst N, Dealers), ALWAYS use JOIN (INNER JOIN) on (fact."dealer_code" = cm.KUNNR OR LTRIM(fact."dealer_code", '0') = LTRIM(cm.KUNNR, '0')) to guarantee valid registered customer names. Customer Name is COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code"). Filter: (cm.KLABC IS NULL OR cm.KLABC <> 'X'). Do NOT use cm.KUNNR IS NULL in ranking queries. (NOTE: SAP KUNNR often has 10-digit leading zeros '0001234567' while fact."dealer_code" is '1234567'. LTRIM matches them perfectly). Whenever listing or ranking customers/dealers, ALWAYS also LEFT JOIN Territory Master (`ZIVF_TerritoryMaster_01_TR` tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")) and Region Master (`ZIVF_RegionMaster_MD_01` rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")) and include `tm."NAME" AS "Territory_Name"` and `rm."region_name" AS "Region_Name"` alongside Customer Name in both the SQL SELECT and the final response.
-   - SKU / Material Master: ZIVR_SKUMaster_01_TR (~30,000 rows, columns UPPERCASE). Join on fact."SKU" = sk.MATNR. Description is sk.MAKTX or sk.PROD_TITLE, Brand is sk.BRAND, Sub Brand is sk.SUB_BRAND, Category Code is sk.CAT_CODE, Construction is sk.CONSTUCTION, Tyre Type is sk.TYRE_TYPE (or sk.TYRE_TP: TRUCK, LCV, CAR, etc.).
-   - Category Master: ZIVF_CategoryMaster_01_TR (columns UPPERCASE). Join on sk.CAT_CODE = cat.CAT_CODE. Category Description is cat.CAT_DESC (Tyre, Tube, Flap).
+   - SKU / Material Master: ZIVR_SKUMaster_01_TR (~30,000 rows, columns UPPERCASE). Join on fact."SKU" = sk.MATNR. Description is sk.MAKTX or sk.PROD_TITLE, Brand is sk.BRAND, Sub Brand is sk.SUB_BRAND, Category Code is sk.CAT_CODE, Construction is sk.CONSTUCTION ('2', '5' = Radial; else Bias). For category (TBR, PCR, CR, TBB, LCR, FARM, etc.), ALWAYS join Category Master (cat."REP_CAT"), NEVER filter sk.TYRE_TYPE = 'CAR'.
+   - Category Master: ZIVF_CategoryMaster_01_TR (columns UPPERCASE). Join on TRIM(sk.CAT_CODE) = TRIM(cat.CAT_CODE). Category Name is cat."REP_CAT" (TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB; exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL')). Note: CR is CAT_CODE = '32' (REP_CAT = 'PCR').
    - Territory Master: ZIVF_TerritoryMaster_01_TR (columns UPPERCASE). Join on cm.BZIRK = tm.BZIRK. Territory Name is tm.NAME, Region code is tm.REGIO, Zone code is tm.P_ZONE.
    - Region Master: ZIVF_RegionMaster_MD_01 (columns LOWERCASE). Join on tm.REGIO = rm."region_code" or cm.REGIO = rm."region_code". Region Name is rm."region_name", Zone code is rm."zone_code".
    - Zone Master: ZIVF_ZoneMaster_01_TR (columns UPPERCASE). Join on rm."zone_code" = zm.P_ZONE or tm.P_ZONE = zm.P_ZONE. Zone Name is zm.NAME (NORTH, WEST, EAST, SOUTH, etc.).
@@ -521,8 +521,8 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
         chunks.append(_chunk(biz_rules, db="SAP_S4", table="BUSINESS_RULES", kind="schema"))
 
         # Distinct value enrichments for precise vector matching
-        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CategoryMaster_01_TR: All values of CAT_DESC in ZIVF_CategoryMaster_01_TR: Tyre, Tube, Flap", db="SAP_S4", table="ZIVF_CategoryMaster_01_TR", kind="count"))
-        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: '2', '5' = Radial; all other values = Bias (NEVER filter CONSTUCTION = 'RADIAL' or 'BIAS')\nAll values of TYRE_TYPE in ZIVR_SKUMaster_01_TR: TRUCK, LCV, CAR, 3W, SCV, FARM, OTR\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
+        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CategoryMaster_01_TR: All values of REP_CAT in ZIVF_CategoryMaster_01_TR: TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB (exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL'); CR is CAT_CODE = '32' / REP_CAT = 'PCR')", db="SAP_S4", table="ZIVF_CategoryMaster_01_TR", kind="count"))
+        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: '2', '5' = Radial; all other values = Bias (NEVER filter CONSTUCTION = 'RADIAL' or 'BIAS')\nFor CR/PCR tyres, filter CategoryMaster REP_CAT = 'PCR' or CAT_CODE = '32' (NEVER filter TYRE_TYPE = 'CAR')\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_ZoneMaster_01_TR: All values of NAME in ZIVF_ZoneMaster_01_TR: North Zone, South Zone, East Zone, West Zone, Central Zone", db="SAP_S4", table="ZIVF_ZoneMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CustomerMaster_01_MD: All values of KTOKD in ZIVF_CustomerMaster_01_MD: Dealer, Fleet, OEM, Institutional\nAll values of CLUB_CATG in ZIVF_CustomerMaster_01_MD: Champion, Club, Star, Retailer", db="SAP_S4", table="ZIVF_CustomerMaster_01_MD", kind="count"))
     except Exception as e:
@@ -4271,6 +4271,20 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         count=1,
                                         flags=re.I
                                     )
+
+                                # Auto-heal: Strip bogus CAT_DESC = 'TYRE' and rewrite TYRE_TYPE = 'CAR' to CR/PCR category
+                                run_query = re.sub(
+                                    r'\bAND\s+(?:UPPER\s*\(\s*TRIM\s*\(\s*)?[a-zA-Z0-9_]+\."?CAT_DESC"?\s*\)?\s*\)?\s*=\s*\'TYRE\'',
+                                    'AND cat."CAT_CODE" NOT IN (\'TR\', \'NT\', \'AL\')',
+                                    run_query,
+                                    flags=re.I
+                                )
+                                run_query = re.sub(
+                                    r'(?:UPPER\s*\(\s*TRIM\s*\(\s*)?sk\."?TYRE_TYPE"?\s*\)?\s*\)?\s*=\s*\'CAR\'',
+                                    '(UPPER(TRIM(cat."REP_CAT")) = \'PCR\' OR TRIM(sk."CAT_CODE") = \'32\')' if 'ZIVF_CategoryMaster_01_TR' in run_query else 'TRIM(sk."CAT_CODE") = \'32\'',
+                                    run_query,
+                                    flags=re.I
+                                )
 
                                 # Auto-heal: If TBR tyre category is queried, ensure CategoryMaster is joined and checked alongside Truck Radial
                                 if re.search(r'\bTBR\b', run_query, re.I) and "ZIVF_CategoryMaster_01_TR" not in run_query and "sk." in run_query:
