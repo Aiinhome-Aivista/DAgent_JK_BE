@@ -1462,6 +1462,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    - Territory Name: tm.NAME, Region Name: rm."region_name", Zone Name: zm.NAME
 
 4. CRITICAL SAP HANA CASE-SENSITIVITY & QUOTING RULES:
+   - RESERVED KEYWORDS AS ALIASES: NEVER use SAP HANA reserved words like `prior`, `order`, `group`, `user`, `date`, or `level` as unquoted table/CTE aliases (e.g., use `pm` or `prev` instead of `prior`).
    - In SAP HANA, unquoted column names automatically become UPPERCASE!
    - Fact views (CurrentSales & SalesHistory) have LOWERCASE and MIXED-CASE column names.
      YOU MUST ALWAYS ENCLOSE FACT COLUMNS IN DOUBLE QUOTES:
