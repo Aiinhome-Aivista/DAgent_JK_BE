@@ -516,3 +516,195 @@ def get_category_sales_controller(get_db_connection):
     finally:
         _close_connections(mysql_conn, hana_conn, tunnel)
 
+
+def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
+    """
+    Syncs Category Sales for the last 3 Financial Years (Pan-India: zone='ALL', region='ALL').
+    Runs 1 HANA sales query + 1 HANA target query per FY (grouped by REP_MONTH and REP_CAT)
+    and populates both every individual month ('1'..'12') and FY YTD ('ALL') in `dashboard_category_sales`.
+    """
+    if not mysql_conn or not session_id:
+        return False
+
+    from collections import defaultdict
+    from helper.sap_connection import get_sap_connection_for_session, sanitize_and_execute_hana, get_rolling_sales_boundary
+    from helper.sales_filter_helper import (
+        get_rep_year_bounds,
+        get_common_sales_where_clause,
+        get_common_customer_filter,
+    )
+
+    ensure_category_sales_table(mysql_conn)
+    hana_conn = None
+    tunnel = None
+    try:
+        hana_conn, tunnel, schema = get_sap_connection_for_session(mysql_conn, session_id, user_id=user_id)
+        if not hana_conn:
+            return False
+        schema = schema or "SAP_S4"
+        cursor = hana_conn.cursor()
+        boundary_date = get_rolling_sales_boundary(cursor, schema)
+        sales_filter = get_common_sales_where_clause("s", include_land1=True)
+        cust_filter = get_common_customer_filter("cust")
+
+        now = datetime.now()
+        curr_fy = now.year if now.month >= 4 else now.year - 1
+        fy_list = [curr_fy, curr_fy - 1, curr_fy - 2]
+
+        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime('%Y-%m-%d %H:%M:%S')
+        _use_main_db(mysql_conn)
+        m_cur = mysql_conn.cursor()
+
+        insert_sql = """
+            INSERT INTO `dashboard_category_sales`
+                (`session_id`, `zone_code`, `region_code`, `year_val`, `month_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `val_ach_pct`, `last_synced_at`, `created_at`)
+            VALUES (%s, 'ALL', 'ALL', %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+
+        for yr_int in fy_list:
+            yr_str = str(yr_int)
+            rep_s, rep_e = get_rep_year_bounds(cursor, schema, yr_int)
+            if rep_s and rep_e:
+                yr_cond = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
+            elif rep_s:
+                yr_cond = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD')"
+            else:
+                yr_cond = f"AND YEAR(s.\"invoice_date\") = {yr_int}"
+
+            # 1) Single HANA sales query per FY grouped by (REP_MONTH, REP_CAT)
+            hana_sql = f"""
+            SELECT
+                cs."REP_MONTH",
+                cat."REP_CAT" AS "category",
+                SUM(COALESCE(cs."NDP_VALUE", 0)) AS "raw_ndp",
+                SUM(COALESCE(cs."TYRE_QTY", 0)) AS "total_tyre_quantity"
+            FROM (
+                SELECT s."DEALER_CODE", s."SKU", cal."REP_MONTH",
+                       SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE",
+                       SUM(COALESCE(s."Tyre_Quantity", 0)) AS "TYRE_QTY"
+                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                INNER JOIN "{schema}"."ZITR_DayAttribute_01_TR" cal ON s."invoice_date" = cal."Date_"
+                WHERE {sales_filter}
+                  AND s."invoice_date" < '{boundary_date}'
+                  {yr_cond}
+                GROUP BY s."DEALER_CODE", s."SKU", cal."REP_MONTH"
+                UNION ALL
+                SELECT s."DEALER_CODE", s."SKU", cal."REP_MONTH",
+                       SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE",
+                       SUM(COALESCE(s."Tyre_Quantity", 0)) AS "TYRE_QTY"
+                FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
+                INNER JOIN "{schema}"."ZITR_DayAttribute_01_TR" cal ON s."invoice_date" = cal."Date_"
+                WHERE {sales_filter}
+                  AND s."invoice_date" >= '{boundary_date}'
+                  {yr_cond}
+                GROUP BY s."DEALER_CODE", s."SKU", cal."REP_MONTH"
+            ) cs
+            INNER JOIN (
+                SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE"
+                FROM "{schema}"."ZIVR_SKUMaster_01_TR"
+                GROUP BY TRIM("MATNR")
+            ) sku ON (TRIM(cs."SKU") = sku."MATNR")
+            INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat
+                ON (sku."CAT_CODE" = TRIM(cat."CAT_CODE"))
+            INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cust
+                ON (LTRIM(TRIM(cs."DEALER_CODE"), '0') = LTRIM(TRIM(cust."KUNNR"), '0'))
+            WHERE {cust_filter}
+              AND cat."REP_CAT" IS NOT NULL
+              AND TRIM(cat."REP_CAT") <> ''
+              AND TRIM(cat."REP_CAT") <> '0'
+              AND cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL')
+            GROUP BY cs."REP_MONTH", cat."REP_CAT"
+            HAVING SUM(COALESCE(cs."NDP_VALUE", 0)) > 0
+            """
+            sanitize_and_execute_hana(cursor, schema, hana_sql)
+            sales_rows = cursor.fetchall()
+
+            # 2) Single HANA target query per FY grouped by (YMONTH6, REP_CAT)
+            tgt_map = defaultdict(float)
+            tgt_ytd_map = defaultdict(float)
+            try:
+                tgt_sql = (
+                    f'SELECT LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) AS rep_m, cat."REP_CAT", '
+                    f'SUM(COALESCE(t."PLAN_VALUE", 0)) AS raw_plan '
+                    f'FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" t '
+                    f'INNER JOIN (SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE" FROM "{schema}"."ZIVR_SKUMaster_01_TR" GROUP BY TRIM("MATNR")) sku ON TRIM(t."MATNR") = sku."MATNR" '
+                    f'INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON sku."CAT_CODE" = TRIM(cat."CAT_CODE") '
+                    f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) IN (SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = \'{yr_str}\') '
+                    f'GROUP BY LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6), cat."REP_CAT"'
+                )
+                cursor.execute(tgt_sql)
+                for r in cursor.fetchall():
+                    if r[0] and r[1]:
+                        rm_s = str(r[0]).strip()
+                        cat_u = str(r[1]).strip().upper()
+                        raw_p = float(r[2] or 0.0)
+                        tgt_map[(rm_s, cat_u)] += raw_p
+                        tgt_ytd_map[cat_u] += raw_p
+            except Exception as _te:
+                print(f"[Bulk Sync Category Sales] Target skip FY {yr_str}: {_te}", flush=True)
+
+            # 3) Aggregate per month ('1'..'12') and YTD ('ALL') in Python
+            monthly_agg = defaultdict(lambda: [0.0, 0.0])  # (m_str, cat_name) -> [raw_ndp, qty]
+            ytd_agg = defaultdict(lambda: [0.0, 0.0])      # cat_name -> [raw_ndp, qty]
+            rep_m_for_month = {}                           # m_str -> rep_month ('YYYYMM')
+
+            for r in sales_rows:
+                rm_s = str(r[0] or "").strip()
+                cat_name = str(r[1] or "").strip()[:100]
+                if len(rm_s) < 6 or not rm_s[4:6].isdigit() or not cat_name or cat_name in ('0', '', 'Z'):
+                    continue
+                m_str = str(int(rm_s[4:6]))
+                rep_m_for_month[m_str] = rm_s
+                raw_ndp = float(r[2] or 0.0)
+                qty_val = float(r[3] or 0.0)
+                monthly_agg[(m_str, cat_name)][0] += raw_ndp
+                monthly_agg[(m_str, cat_name)][1] += qty_val
+                ytd_agg[cat_name][0] += raw_ndp
+                ytd_agg[cat_name][1] += qty_val
+
+            batch = []
+            for (m_str, cat_name), (raw_ndp, qty_val) in monthly_agg.items():
+                cr = round(raw_ndp / 10000000.0, 2)
+                if cr <= 0:
+                    continue
+                rm_s = rep_m_for_month.get(m_str, "")
+                t_raw = tgt_map.get((rm_s, cat_name.upper()), 0.0)
+                ach = round((raw_ndp / t_raw) * 100.0, 2) if t_raw > 0 else 0.0
+                batch.append((str(session_id).strip(), yr_str, m_str, cat_name, cr, qty_val, ach, ist_now, ist_now))
+
+            for cat_name, (raw_ndp, qty_val) in ytd_agg.items():
+                cr = round(raw_ndp / 10000000.0, 2)
+                if cr <= 0:
+                    continue
+                t_raw = tgt_ytd_map.get(cat_name.upper(), 0.0)
+                ach = round((raw_ndp / t_raw) * 100.0, 2) if t_raw > 0 else 0.0
+                batch.append((str(session_id).strip(), yr_str, "ALL", cat_name, cr, qty_val, ach, ist_now, ist_now))
+
+            if batch:
+                m_cur.execute(
+                    "DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL' AND year_val = %s",
+                    (str(session_id).strip(), yr_str)
+                )
+                m_cur.executemany(insert_sql, batch)
+                mysql_conn.commit()
+                print(f"[Bulk Sync Category Sales] FY {yr_str}: saved {len(batch)} rows (ALL + monthly)", flush=True)
+
+        m_cur.close()
+        cursor.close()
+        return True
+    except Exception as e:
+        print(f"[Bulk Sync Category Sales] Error: {e}", flush=True)
+        return False
+    finally:
+        if hana_conn:
+            try:
+                hana_conn.close()
+            except Exception:
+                pass
+        if tunnel:
+            try:
+                tunnel.stop()
+            except Exception:
+                pass
+
+
