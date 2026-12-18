@@ -1474,6 +1474,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
 
 5. QUERY SIMPLICITY & PERFORMANCE RULES:
    - KEEP QUERIES AS SIMPLE AND DIRECT AS POSSIBLE.
+   - AGGREGATE INSIDE FACT CTEs FIRST (HANA MEMORY RULE): NEVER select raw unaggregated invoice rows in a CTE and GROUP BY only in the outer query! Always SUM(...) and GROUP BY fact."dealer_code" (or fact."SKU") INSIDE each fact branch/CTE BEFORE joining CustomerMaster, TerritoryMaster, RegionMaster, or comparing periods, and select ONLY the columns needed for the question.
    - DYNAMIC ROLLING WINDOW RULE (NO HARDCODED DATES):
      "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" only holds the latest rolling ~30 days (from its dynamic `MIN("invoice_date")`), while older invoices live in "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
      * For older/closed periods strictly before `MIN("invoice_date")` of CurrentSales (including any prior year like 2020–2025 or any closed month older than the last 2 months): query ONLY `"SAP_S4"."ZPVF_SD_SalesHistory_01_TR"` (do NOT `UNION ALL` `CurrentSales`).
@@ -4745,11 +4746,9 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                             # Self-healing for HANA memory limits and column reference errors
                             if is_hana and ("cannot allocate enough memory" in str(ex).lower() or "allocation failed" in str(ex).lower()):
                                 try:
-                                    print("[SQL_EXEC] HANA memory limit hit — attempting auto-repair (lean CurrentSales / no join)...")
+                                    print("[SQL_EXEC] HANA memory limit hit — attempting auto-repair (strip CancelledSalesInvoice join)...")
                                     repaired_sql = re.sub(r'LEFT\s+JOIN\s+.*?CancelledSalesInvoice.*?(?=WHERE|GROUP|ORDER|\n\s*WHERE|\Z)', ' ', sql_query, flags=re.IGNORECASE | re.DOTALL)
                                     repaired_sql = re.sub(r'\b(?:can|c)\.[a-zA-Z0-9_]+\s*IS\s*NULL', '1=1', repaired_sql, flags=re.IGNORECASE)
-                                    # Fallback: if UNION ALL on 30M SalesHistory caused OOM, switch to CurrentSales
-                                    repaired_sql = re.sub(r'UNION\s+ALL\s+SELECT\b.*?(?:ZPVF_SD_SalesHistory_01_TR|saleshistory).*?\)\s*(?:AS\s+)?(\w+)', r') AS \1', repaired_sql, flags=re.DOTALL | re.IGNORECASE)
                                     if repaired_sql != sql_query:
                                         sql_query = repaired_sql
                                         continue
@@ -4777,7 +4776,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                     "- Fact view columns are case-sensitive and must be double-quoted: fact.\"dealer_code\", fact.\"ndp_value\" (ALWAYS use ndp_value for sales value; use invoice_value ONLY if user explicitly asks for invoice value), fact.\"Tyre_Quantity\", fact.\"distribution_channel\", fact.\"SPART\", fact.\"LAND1\".\n"
                                     "- Use FIN_YEAR and REP_MONTH from ZITR_DayAttribute_01_TR (da.\"Date_\"), NOT CAL_YEAR.\n"
                                     "- Customer master: ALWAYS use INNER JOIN on \"SAP_S4\".\"ZIVF_CustomerMaster_01_MD\" cm ON LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.\"KUNNR\", '0') with COALESCE(cm.\"KLABC\", '') <> 'X'.\n"
-                                    "- Mandatory standard filters: fact.\"distribution_channel\" IN ('10', '50') AND fact.\"SPART\" IN ('10', '20') AND COALESCE(fact.\"indicator_cancel\", '') <> 'X'.\n\n"
+                                    "- Mandatory standard filters: fact.\"distribution_channel\" IN ('10', '50') AND fact.\"SPART\" IN ('10', '20') AND COALESCE(fact.\"indicator_cancel\", '') <> 'X'.\n"
+                                    "- If HANA hit STATEMENT_MEMORY_LIMIT / allocation failed: aggregate (SUM + GROUP BY dealer_code/SKU) INSIDE each fact branch/CTE BEFORE joining CustomerMaster or other dimensions, and select ONLY the requested metric columns.\n\n"
                                     + exact_cols_hint
                                 )
                             else:
