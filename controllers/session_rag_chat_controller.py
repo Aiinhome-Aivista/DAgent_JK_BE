@@ -291,7 +291,7 @@ def _get_fallback_cols_for_sap_view(view_name):
         ]
     elif "CATEGORYMASTER" in v:
         return [
-            "MANDT", "CAT_CODE", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC",
+            "MANDT", "CAT_CODE", "CAT_DESC", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC",
             "AVG_FLAG", "MATNR_VIK", "TGT_CATG", "STEN_LEN", "TTF_RATIO"
         ]
     elif "DAYATTRIBUTE" in v:
@@ -474,7 +474,7 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
    "invoice_number", "invoice_date", "plant", "dealer_code", "ship_to_party", "SKU", "batch", "volume", "Tyre_Quantity", "ndp_value", "old_code", "invoice_value", "total_discount", "gst", "taxable_value", "FKART", "BILL_TYPE", "distribution_channel", "indicator_cancel".
    - Customer Master: ZIVF_CustomerMaster_01_MD (~69,104 rows, columns UPPERCASE). When ranking or listing customers/dealers (Top N, Worst N, Dealers), ALWAYS use JOIN (INNER JOIN) on (fact."dealer_code" = cm.KUNNR OR LTRIM(fact."dealer_code", '0') = LTRIM(cm.KUNNR, '0')) to guarantee valid registered customer names. Customer Name is COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code"). Filter: (cm.KLABC IS NULL OR cm.KLABC <> 'X'). Do NOT use cm.KUNNR IS NULL in ranking queries. (NOTE: SAP KUNNR often has 10-digit leading zeros '0001234567' while fact."dealer_code" is '1234567'. LTRIM matches them perfectly). Whenever listing or ranking customers/dealers, ALWAYS also LEFT JOIN Territory Master (`ZIVF_TerritoryMaster_01_TR` tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")) and Region Master (`ZIVF_RegionMaster_MD_01` rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")) and include `tm."NAME" AS "Territory_Name"` and `rm."region_name" AS "Region_Name"` alongside Customer Name in both the SQL SELECT and the final response.
    - SKU / Material Master: ZIVR_SKUMaster_01_TR (~30,000 rows, columns UPPERCASE). Join on fact."SKU" = sk.MATNR. Description is sk.MAKTX or sk.PROD_TITLE, Brand is sk.BRAND, Sub Brand is sk.SUB_BRAND, Category Code is sk.CAT_CODE, Construction is sk.CONSTUCTION ('2', '5' = Radial; else Bias). For category (TBR, PCR, CR, TBB, LCR, FARM, etc.), ALWAYS join Category Master (cat."REP_CAT"), NEVER filter sk.TYRE_TYPE = 'CAR'.
-   - Category Master: ZIVF_CategoryMaster_01_TR (columns UPPERCASE). Join on TRIM(sk.CAT_CODE) = TRIM(cat.CAT_CODE). Category Name is cat."REP_CAT" (TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB; exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL')). Note: CR is CAT_CODE = '32' (REP_CAT = 'PCR').
+   - Category Master: ZIVF_CategoryMaster_01_TR (columns UPPERCASE). Join on TRIM(sk.CAT_CODE) = TRIM(cat.CAT_CODE). Reporting Category Name (for category-wise grouping) is cat."REP_CAT" (TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB; exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL')). Specific sub-category description is cat."CAT_DESC" (e.g. CR for CAT_CODE='32', JR for '42', MOTOR for 'B1', SCOOTER for 'S1', 3WH for 'H1', TR.REAR for '51').
    - Territory Master: ZIVF_TerritoryMaster_01_TR (columns UPPERCASE). Join on cm.BZIRK = tm.BZIRK. Territory Name is tm.NAME, Region code is tm.REGIO, Zone code is tm.P_ZONE.
    - Region Master: ZIVF_RegionMaster_MD_01 (columns LOWERCASE). Join on tm.REGIO = rm."region_code" or cm.REGIO = rm."region_code". Region Name is rm."region_name", Zone code is rm."zone_code".
    - Zone Master: ZIVF_ZoneMaster_01_TR (columns UPPERCASE). Join on rm."zone_code" = zm.P_ZONE or tm.P_ZONE = zm.P_ZONE. Zone Name is zm.NAME (NORTH, WEST, EAST, SOUTH, etc.).
@@ -521,8 +521,8 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
         chunks.append(_chunk(biz_rules, db="SAP_S4", table="BUSINESS_RULES", kind="schema"))
 
         # Distinct value enrichments for precise vector matching
-        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CategoryMaster_01_TR: All values of REP_CAT in ZIVF_CategoryMaster_01_TR: TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB (exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL'); CR is CAT_CODE = '32' / REP_CAT = 'PCR')", db="SAP_S4", table="ZIVF_CategoryMaster_01_TR", kind="count"))
-        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: '2', '5' = Radial; all other values = Bias (NEVER filter CONSTUCTION = 'RADIAL' or 'BIAS')\nFor CR/PCR tyres, filter CategoryMaster REP_CAT = 'PCR' or CAT_CODE = '32' (NEVER filter TYRE_TYPE = 'CAR')\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
+        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CategoryMaster_01_TR: All values of REP_CAT in ZIVF_CategoryMaster_01_TR: TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB (exclude non-tyre CAT_CODE IN ('TR', 'NT', 'AL')). Sub-category names in CAT_DESC: CR (32), JR (42), LCR(S) (22), LCR(N) (25), MOTOR (B1), SCOOTER (S1), 3WH (H1), TR.REAR (51), TR.FRONT (61), TR.TRAILER (71).", db="SAP_S4", table="ZIVF_CategoryMaster_01_TR", kind="count"))
+        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: '2', '5' = Radial; all other values = Bias (NEVER filter CONSTUCTION = 'RADIAL' or 'BIAS')\nFor CR specifically, filter CategoryMaster CAT_DESC = 'CR' (CAT_CODE = '32'); for PCR, filter REP_CAT = 'PCR' (NEVER filter TYRE_TYPE = 'CAR')\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_ZoneMaster_01_TR: All values of NAME in ZIVF_ZoneMaster_01_TR: North Zone, South Zone, East Zone, West Zone, Central Zone", db="SAP_S4", table="ZIVF_ZoneMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CustomerMaster_01_MD: All values of KTOKD in ZIVF_CustomerMaster_01_MD: Dealer, Fleet, OEM, Institutional\nAll values of CLUB_CATG in ZIVF_CustomerMaster_01_MD: Champion, Club, Star, Retailer", db="SAP_S4", table="ZIVF_CustomerMaster_01_MD", kind="count"))
     except Exception as e:
@@ -1498,7 +1498,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * "2/3 Wheeler" (Two & Three Wheelers): UPPER(TRIM(cat.CAT_DESC)) IN ('MOTOR', '3WH', 'SCOOTER')
       * "4 Wheeler" / Commercial tyres: UPPER(TRIM(cat.CAT_DESC)) NOT IN ('MOTOR', '3WH', 'SCOOTER', 'TR', 'NT', 'AL', 'IE')
       * "TBR" (Truck & Bus Radial): UPPER(TRIM(cat."REP_CAT")) = 'TBR'
-      * "PCR" / "CR" (Passenger Car Radial): ALWAYS join ZIVF_CategoryMaster_01_TR cat and filter (UPPER(TRIM(cat."REP_CAT")) = 'PCR' OR UPPER(TRIM(cat."CAT_DESC")) = 'CR' OR TRIM(cat."CAT_CODE") = '32'). NEVER filter sk."TYRE_TYPE" = 'CAR'!
+      * "PCR" (Passenger Car Radial reporting category): UPPER(TRIM(cat."REP_CAT")) = 'PCR'
+      * Specific sub-category names ("CR", "JR", "MOTOR", "SCOOTER", "3WH", "LCR(S)", "LCR(N)", "TR.REAR", "TR.FRONT", "TR.TRAILER"): ALWAYS join ZIVF_CategoryMaster_01_TR cat and filter cat."CAT_DESC" (e.g. for "CR": UPPER(TRIM(cat."CAT_DESC")) = 'CR' or TRIM(cat."CAT_CODE") = '32'). NEVER filter sk."TYRE_TYPE" = 'CAR'!
       * NEVER use sk."TYRE_TYPE" for category names (CR, PCR, TBR, TBB, LCR, LCB, SCR, SCB, FARM, etc.) — always use Category Master cat."REP_CAT" / cat."CAT_DESC" / cat."CAT_CODE".
       * "LCV" / "LCR": UPPER(TRIM(cat."REP_CAT")) IN ('LCR', 'LCB')
       * "Farm" / "Agriculture": UPPER(TRIM(cat."REP_CAT")) = 'FARM'
@@ -2005,7 +2006,7 @@ _SAP_HANA_EXACT_COLS = {
         "SP_CATG", "CAT_CODE_OLD", "STEN_LEN_SKU", "TYRE_MATNR", "STEUC", "NTGEW", "SKU_UNIT",
     ],
     "ZIVF_CategoryMaster_01_TR": [
-        "MANDT", "CAT_CODE", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC", "AVG_FLAG",
+        "MANDT", "CAT_CODE", "CAT_DESC", "REP_CAT", "SEQ_NO", "MATNR", "SHORT_DESC", "AVG_FLAG",
         "MATNR_VIK", "TGT_CATG", "STEN_LEN", "TTF_RATIO",
     ],
     "ZITR_DayAttribute_01_TR": [
@@ -3509,7 +3510,14 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "- STRICT CTE JOIN & PCT RULES:\n"
                 "  * When comparing periods across CTEs per customer/dealer/product (e.g. FULL OUTER JOIN nov vs oct), ALWAYS GROUP BY and JOIN on the normalized CODE (LTRIM(fact.\"dealer_code\", '0') or TRIM(fact.\"SKU\")) — NEVER join on customer_name or product_name (which causes duplicate many-to-many rows and inflated totals!), and ALWAYS SELECT COALESCE(a.customer_name, b.customer_name) AS customer_name and COALESCE(a.dealer_code, b.dealer_code) AS dealer_code in the outer SELECT.\n"
                 "  * NEVER confuse fact.\"volume\" (Sales Volume) with fact.\"Tyre_Quantity\" (Tyre Units) — keep them as distinct columns.\n"
-                "  * For percentage change across periods, use CASE WHEN COALESCE(prior_val, 0) = 0 THEN NULL ELSE ROUND((curr_val - prior_val) * 100.0 / prior_val, 2) END — NEVER use COALESCE(prior_val, 1)!\n\n"
+                "  * For percentage change across periods, use CASE WHEN COALESCE(prior_val, 0) = 0 THEN NULL ELSE ROUND((curr_val - prior_val) * 100.0 / prior_val, 2) END — NEVER use COALESCE(prior_val, 1)!\n"
+                "- STRICT QUARTERLY & \"LAST 3 QUARTERS\" RULES:\n"
+                "  * JK Tyre uses Financial Year (Apr-Mar) quarters in ZITR_DayAttribute_01_TR: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar (use da.\"FIN_YEAR\" + da.\"QTR\" or da.\"REP_QTR\").\n"
+                "  * NEVER split two different quarters into separate CTEs and join on `curr.quarter = prev.quarter` (different quarters have different QTR numbers, causing 0 matches and fake -100% drops!).\n"
+                "  * For \"last 3 quarters\" (e.g. FY 2026 Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec till date) and \"decreasing/declining performance over last 3 quarters\":\n"
+                "    1. Aggregate in ONE single CTE per dealer_code across the 3 quarters using conditional SUM(CASE WHEN ... END) columns (q1_sales, q2_sales, q3_sales and q1_qty, q2_qty, q3_qty) from SalesHistory UNION ALL CurrentSales joined with ZITR_DayAttribute_01_TR.\n"
+                "    2. Filter for real decline: q1_sales > 0 AND q2_sales < q1_sales AND q3_sales < q2_sales, and order by largest decline (q3_sales - q1_sales) ASC (or pct_change ASC).\n"
+                "    3. Explicitly note in the answer if the latest quarter (e.g. Q3 Oct-Dec) is ongoing till date.\n\n"
                 "CRITICAL RULES FOR ACTUAL VS TARGET / PLAN COMPARISONS:\n"
                 "1. TARGET-ONLY QUERIES (NO ACTUAL SALES REQUESTED):\n"
                 "   - If the user asks for target, sales plan, target revenue, or plan value:\n"
@@ -4281,7 +4289,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 )
                                 run_query = re.sub(
                                     r'(?:UPPER\s*\(\s*TRIM\s*\(\s*)?sk\."?TYRE_TYPE"?\s*\)?\s*\)?\s*=\s*\'CAR\'',
-                                    '(UPPER(TRIM(cat."REP_CAT")) = \'PCR\' OR TRIM(sk."CAT_CODE") = \'32\')' if 'ZIVF_CategoryMaster_01_TR' in run_query else 'TRIM(sk."CAT_CODE") = \'32\'',
+                                    '(UPPER(TRIM(cat."CAT_DESC")) = \'CR\' OR TRIM(sk."CAT_CODE") = \'32\')' if 'ZIVF_CategoryMaster_01_TR' in run_query else 'TRIM(sk."CAT_CODE") = \'32\'',
                                     run_query,
                                     flags=re.I
                                 )
