@@ -1515,6 +1515,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * "GST" / "Tax": SUM(fact."gst")
       * "Volume": SUM(fact."volume") AS total_volume
       * "Quantity" / "Tyre Quantity" / "Units" / "Qty": SUM(fact."Tyre_Quantity") AS total_tyre_quantity
+   - CTE AGGREGATION RULE (NO FAN-OUT): Whenever joining two CTEs (e.g. current_period vs prior_period), BOTH CTEs MUST be pre-aggregated with `GROUP BY` at the exact same grain (e.g. `GROUP BY dealer_code`) before joining—never join an unaggregated raw-invoice CTE to an aggregated CTE.
    - SUBQUERY & CTE JOIN KEY HYGIENE (LEADING ZEROS):
      Whenever comparing dealer/customer codes between CTEs, tables, or subqueries, ALWAYS wrap in LTRIM:
      ON (LTRIM(ad.dealer_code, '0') = LTRIM(rs.dealer_code, '0'))
@@ -1570,10 +1571,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      * For "current month", "last month", or "recent period", NEVER use CURRENT_DATE because historical datasets may end earlier. Instead, find the latest month dynamically:
        WHERE da.YMONTH = (SELECT MAX(sub_da.YMONTH) FROM "SAP_S4"."ZITR_DayAttribute_01_TR" sub_da WHERE sub_da."Date_" <= (SELECT MAX(sub_f."invoice_date") FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR" sub_f))
        or in CTE: WHERE dms.month = (SELECT MAX(m.month) FROM dealer_monthly_sales m)
-   - RESULT SET BOUNDING & ACTIONABLE LIMITS:
-     * When generating granular reports across multiple dimensions (e.g. region + territory + category + month) without narrow user filters, ALWAYS append an appropriate ORDER BY ... DESC LIMIT 100 (or LIMIT 50) to keep results actionable, fast, and UI-friendly.
-     * EXCEPTION: When the user explicitly asks to "List all ..." (e.g. all active customers in a specific Account Group / KTOKD), do NOT add a LIMIT clause so the complete dataset can be exported to CSV when it exceeds the display threshold.
-   - CATEGORICAL BREAKDOWN ORDERING (ALPHABETICAL A TO Z):
+    - CATEGORICAL BREAKDOWN ORDERING (ALPHABETICAL A TO Z):
      * Unless the user specifically asks for ranking (e.g. Top N, Bottom N, Highest, Lowest, Worst, Best), whenever returning a breakdown or list grouped by dimension entities (Zone, Region, Territory, Customer Name, Category, Brand, Plant, etc.), ALWAYS ORDER BY the entity name ASC (Alphabetical order A to Z).
      * Example: For zone breakdown, ORDER BY zone_name ASC (Central, East, Nepal, North, South, South - II, West).
      * For customer lists, ORDER BY customer_name ASC.
