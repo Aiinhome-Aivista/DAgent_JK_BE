@@ -91,6 +91,16 @@ def ensure_category_sales_table(conn):
                 cur.execute("ALTER TABLE `dashboard_category_sales` ADD INDEX `idx_session_zone_reg_yr` (`session_id`, `zone_code`, `region_code`, `year_val`)")
             except Exception:
                 pass
+        # Check if month_val column exists, if not add it
+        try:
+            cur.execute("SELECT month_val FROM `dashboard_category_sales` LIMIT 1")
+            cur.fetchall()
+        except Exception:
+            try:
+                cur.execute("ALTER TABLE `dashboard_category_sales` ADD COLUMN `month_val` VARCHAR(10) NOT NULL DEFAULT 'ALL' AFTER `year_val`")
+                cur.execute("ALTER TABLE `dashboard_category_sales` ADD INDEX `idx_session_zone_reg_yr_mo` (`session_id`, `zone_code`, `region_code`, `year_val`, `month_val`)")
+            except Exception:
+                pass
         # Purge any previously cached invalid records (e.g. '0', '', 'Z')
         try:
             cur.execute("DELETE FROM `dashboard_category_sales` WHERE category_name IN ('0', '', 'Z') OR category_name IS NULL")
@@ -167,22 +177,23 @@ def _close_connections(mysql_conn, hana_conn, tunnel, cursor=None):
             pass
 
 
-def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, year=None):
+def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, year=None, month=None):
     _use_main_db(mysql_conn)
     ensure_category_sales_table(mysql_conn)
     z_code = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else "ALL"
     r_code = str(region).strip() if region and str(region).strip().lower() not in ("all", "null", "none", "") else "ALL"
     y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else str(datetime.now().year)
+    m_code = str(month).strip() if month and str(month).strip().lower() not in ("all", "null", "none", "") else "ALL"
     try:
         cur = mysql_conn.cursor(dictionary=True) if hasattr(mysql_conn, "cursor") else mysql_conn.cursor()
         cur.execute("""
             SELECT category_name, total_sales_cr, total_tyre_quantity, val_ach_pct, qty_ach_pct, last_synced_at
             FROM `dashboard_category_sales`
-            WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s
+            WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s AND month_val = %s
               AND category_name NOT IN ('0', '', 'Z')
               AND total_sales_cr > 0
             ORDER BY total_sales_cr DESC
-        """, (str(session_id).strip(), z_code, r_code, y_code))
+        """, (str(session_id).strip(), z_code, r_code, y_code, m_code))
         rows = cur.fetchall()
         cur.close()
         if not rows:
@@ -214,7 +225,7 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
         return None
 
 
-def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region=None, year=None):
+def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region=None, year=None, month=None):
     if not mysql_conn or not session_id or not data_list:
         return False
     try:
@@ -224,15 +235,16 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
         z_code = str(zone).strip() if zone and str(zone).strip().lower() not in ("all", "null", "none", "") else "ALL"
         r_code = str(region).strip() if region and str(region).strip().lower() not in ("all", "null", "none", "") else "ALL"
         y_code = str(year).strip() if year and str(year).strip().lower() not in ("all", "null", "none", "") else str(datetime.now().year)
+        m_code = str(month).strip() if month and str(month).strip().lower() not in ("all", "null", "none", "") else "ALL"
         cur = mysql_conn.cursor()
         cur.execute(
-            "DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s",
-            (str(session_id).strip(), z_code, r_code, y_code)
+            "DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s AND month_val = %s",
+            (str(session_id).strip(), z_code, r_code, y_code, m_code)
         )
         sql = """
             INSERT INTO `dashboard_category_sales`
-                (`session_id`, `zone_code`, `region_code`, `year_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `val_ach_pct`, `last_synced_at`, `created_at`)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (`session_id`, `zone_code`, `region_code`, `year_val`, `month_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `val_ach_pct`, `last_synced_at`, `created_at`)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         batch = []
         for item in data_list:
@@ -244,7 +256,7 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
                 if cr <= 0:
                     continue
                 if cname and cname not in ('0', '', 'Z'):
-                    batch.append((str(session_id).strip(), z_code, r_code, y_code, cname, cr, qty, v_ach, ist_now, ist_now))
+                    batch.append((str(session_id).strip(), z_code, r_code, y_code, m_code, cname, cr, qty, v_ach, ist_now, ist_now))
         if batch:
             cur.executemany(sql, batch)
             mysql_conn.commit()
@@ -255,19 +267,34 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
         return False
 
 
-def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=None):
+def _resolve_fy_rep_month(yr_int: int, m_int: int) -> str:
+    cal_yr = yr_int if m_int >= 4 else yr_int + 1
+    return f"{cal_yr}{m_int:02d}"
+
+
+def calculate_category_sales_hana(cursor, schema, zone=None, year=None, region=None, month=None):
     from helper.sap_connection import sanitize_and_execute_hana, get_rolling_sales_boundary
     from helper.sales_filter_helper import (
         get_rep_year_bounds,
         get_common_sales_where_clause,
         get_common_customer_filter,
     )
+    from helper.period_filter_helper import get_rep_month_bounds
     boundary_date = get_rolling_sales_boundary(cursor, schema)
 
-    # Year filter support via REP_MONTH (ZITR_DayAttribute_01_TR)
+    # Year & optional Month filter support via REP_MONTH / FIN_YEAR (ZITR_DayAttribute_01_TR)
     year_condition = ""
-    if year and str(year).strip().lower() != "all" and str(year).strip().isdigit():
-        yr_int = int(str(year).strip())
+    yr_int = int(str(year).strip()) if (year and str(year).strip().lower() != "all" and str(year).strip().isdigit()) else datetime.now().year
+    m_int = int(str(month).strip()) if (month and str(month).strip().lower() != "all" and str(month).strip().isdigit()) else None
+
+    if m_int and 1 <= m_int <= 12:
+        rep_m = _resolve_fy_rep_month(yr_int, m_int)
+        rep_s, rep_e = get_rep_month_bounds(cursor, schema, rep_m)
+        if rep_s and rep_e:
+            year_condition = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
+        elif rep_s:
+            year_condition = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD')"
+    elif year and str(year).strip().lower() != "all" and str(year).strip().isdigit():
         rep_s, rep_e = get_rep_year_bounds(cursor, schema, yr_int)
         if rep_s and rep_e:
             year_condition = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
@@ -396,6 +423,7 @@ def get_category_sales_controller(get_db_connection):
     zone = request.args.get("zone")
     region = request.args.get("region")
     year = request.args.get("year") or request.args.get("years")
+    month = request.args.get("month") or request.args.get("months")
     force_refresh = request.args.get("force_refresh", "").lower() in ("true", "1")
 
     if request.is_json and request.get_json():
@@ -404,6 +432,7 @@ def get_category_sales_controller(get_db_connection):
         zone = zone or body.get("zone")
         region = region or body.get("region")
         year = year or body.get("year") or body.get("years")
+        month = month or body.get("month") or body.get("months")
         if not force_refresh:
             force_refresh = str(body.get("force_refresh", "")).lower() in ("true", "1")
 
@@ -416,7 +445,7 @@ def get_category_sales_controller(get_db_connection):
     try:
         # 1. Check MySQL table `dashboard_category_sales` first if not force_refresh
         if not force_refresh:
-            cached = get_cached_category_sales(mysql_conn, effective_session, zone=zone, region=region, year=year)
+            cached = get_cached_category_sales(mysql_conn, effective_session, zone=zone, region=region, year=year, month=month)
             if cached and cached.get("data"):
                 from helper.sales_filter_helper import get_current_fy_label
                 return jsonify({
@@ -434,19 +463,25 @@ def get_category_sales_controller(get_db_connection):
         if is_hana:
             cursor = hana_conn.cursor()
             fy_label = get_current_fy_label(cursor, schema)
-            results = calculate_category_sales_hana(cursor, schema, zone=zone, year=year, region=region)
+            results = calculate_category_sales_hana(cursor, schema, zone=zone, year=year, region=region, month=month)
             if results:
                 try:
-                    _tgt_yr = str(year or "").strip() or "2026"
-                    if _tgt_yr.lower() == "all":
-                        _tgt_yr = "2026"
+                    _tgt_yr = str(year or "").strip() or str(datetime.now().year)
+                    if _tgt_yr.lower() == "all" or not _tgt_yr.isdigit():
+                        _tgt_yr = str(datetime.now().year)
+                    _m_str = str(month or "").strip()
+                    if _m_str.isdigit() and 1 <= int(_m_str) <= 12:
+                        _rep_m = _resolve_fy_rep_month(int(_tgt_yr), int(_m_str))
+                        _tgt_where = f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) = \'{_rep_m}\' '
+                    else:
+                        _tgt_where = f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) IN (SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = \'{_tgt_yr}\') '
                     _tgt_sql = (
                         f'SELECT cat."REP_CAT", '
                         f'ROUND(SUM(COALESCE(t."PLAN_VALUE", 0)) / 10000000.0, 2) AS target_cr '
                         f'FROM "{schema}"."ZIVF_SD_Sales_Plan_Target_01_TR" t '
                         f'INNER JOIN (SELECT TRIM("MATNR") AS "MATNR", MAX(TRIM("CAT_CODE")) AS "CAT_CODE" FROM "{schema}"."ZIVR_SKUMaster_01_TR" GROUP BY TRIM("MATNR")) sku ON TRIM(t."MATNR") = sku."MATNR" '
                         f'INNER JOIN "{schema}"."ZIVF_CategoryMaster_01_TR" cat ON sku."CAT_CODE" = TRIM(cat."CAT_CODE") '
-                        f'WHERE LEFT(CAST(t."YMONTH" AS NVARCHAR(20)), 6) IN (SELECT DISTINCT "REP_MONTH" FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "FIN_YEAR" = \'{_tgt_yr}\') '
+                        f'{_tgt_where}'
                         f'GROUP BY cat."REP_CAT"'
                     )
                     cursor.execute(_tgt_sql)
@@ -466,7 +501,7 @@ def get_category_sales_controller(get_db_connection):
 
         # 3. Save into `dashboard_category_sales` table
         if results:
-            save_category_sales_to_table(mysql_conn, effective_session, zone, results, region=region, year=year)
+            save_category_sales_to_table(mysql_conn, effective_session, zone, results, region=region, year=year, month=month)
 
         return jsonify({
             "status": "success",

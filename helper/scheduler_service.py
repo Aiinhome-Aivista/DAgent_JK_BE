@@ -302,7 +302,11 @@ def _execute_sync_task(origin: str = "scheduled"):
             try:
                 from controllers.category_sales_dashboard_controller import get_category_sales_controller
                 from datetime import datetime as _dt
-                curr_yr_int = _dt.now().year
+                curr_now = _dt.now()
+                curr_yr_int = curr_now.year if curr_now.month >= 4 else curr_now.year - 1
+                curr_mo_str = str(curr_now.month)
+                with _app_instance.test_request_context(query_string={"session_id": s_id, "user_id": u_id, "year": str(curr_yr_int), "month": curr_mo_str, "force_refresh": "true"}):
+                    get_category_sales_controller(_get_db_conn_func)
                 for sync_yr in (str(curr_yr_int), str(curr_yr_int - 1), str(curr_yr_int - 2)):
                     with _app_instance.test_request_context(query_string={"session_id": s_id, "user_id": u_id, "year": sync_yr, "force_refresh": "true"}):
                         get_category_sales_controller(_get_db_conn_func)
