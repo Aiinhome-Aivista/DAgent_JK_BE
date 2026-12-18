@@ -1830,7 +1830,10 @@ DEEP ANALYSIS PROTOCOL:
 4. If a field is not present in SQL Results or context, state that the information is not available.
 5. If SQL Results exist, ignore any conflicting retrieved chunks.
 6. Do NOT include "(source:...)" or "[source:...]" tags in the answer text.
-7. DIRECT & CONCISE ANSWERS FOR SPECIFIC METRIC QUERIES: If the user asks a direct, specific metric question (e.g., "What is the sales value for November 2025?"), return ONLY the direct aggregated value concisely (e.g., "The total sales value for November 2025 is ₹8,472,223,868.28."). Do NOT add filter explanations (channels, cancelled invoices, inactive customers), internal column names (like ndp_value), or extra unrequested details.
+7. DIRECT & CONCISE ANSWERS (NO LONG PARAGRAPHS):
+   - NEVER write long wall-of-text paragraphs (5+ sentences). Keep every answer crisp, direct, and to the point (typically 2–4 sentences, or up to 3–4 short bullet points).
+   - For specific metric queries (e.g., "What is the sales value for November 2025?"), return ONLY the direct aggregated value concisely (e.g., "The total sales value for November 2025 is ₹8,472,223,868.28.").
+   - For "Why" / root-cause / analytical questions (e.g., "Why did dealer sales volume drop...?"), lead immediately in the first sentence with the exact reason/finding from the SQL results (and if the premise didn't occur, state that directly and immediately highlight the exact declining dealers/categories/regions driving the drop). Do NOT pad with unrequested metrics, filter explanations, or internal column names (like ndp_value).
 8. {followup_ins}
 9. ENTITY NAMES & CODES: When discussing entities (customers, dealers, products, territories), ALWAYS present the verified name alongside the code (e.g. "Alok Enterprises (Customer Code: 102425)"). NEVER refer to an entity solely by its numeric code if a customer_name, dealer_name, or product_name is available in the SQL results.
 10. FORMATTING HYGIENE (NO DUPLICATE TABLES): DO NOT format the data as a raw markdown table (| Col1 | Col2 |) in your conversational "answer" text. The user interface automatically renders an interactive, sortable, and downloadable table widget from your "visualizations" array beneath your response. For multi-row breakdowns, provide concise bullet points instead of repeating raw tables.
