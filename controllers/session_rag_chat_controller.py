@@ -522,7 +522,7 @@ SAP S/4HANA Sales & Distribution (SD) Architecture and Table Context:
 
         # Distinct value enrichments for precise vector matching
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CategoryMaster_01_TR: All values of CAT_DESC in ZIVF_CategoryMaster_01_TR: Tyre, Tube, Flap", db="SAP_S4", table="ZIVF_CategoryMaster_01_TR", kind="count"))
-        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: RADIAL, BIAS\nAll values of TYRE_TYPE in ZIVR_SKUMaster_01_TR: TRUCK, LCV, CAR, 3W, SCV, FARM, OTR\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
+        chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVR_SKUMaster_01_TR: All values of CONSTUCTION in ZIVR_SKUMaster_01_TR: '2', '5' = Radial; all other values = Bias (NEVER filter CONSTUCTION = 'RADIAL' or 'BIAS')\nAll values of TYRE_TYPE in ZIVR_SKUMaster_01_TR: TRUCK, LCV, CAR, 3W, SCV, FARM, OTR\nAll values of BRAND in ZIVR_SKUMaster_01_TR: JK TYRE, VIKRANT, BLAZE, ELANZO", db="SAP_S4", table="ZIVR_SKUMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_ZoneMaster_01_TR: All values of NAME in ZIVF_ZoneMaster_01_TR: North Zone, South Zone, East Zone, West Zone, Central Zone", db="SAP_S4", table="ZIVF_ZoneMaster_01_TR", kind="count"))
         chunks.append(_chunk("[COUNT] db:SAP_S4 table:ZIVF_CustomerMaster_01_MD: All values of KTOKD in ZIVF_CustomerMaster_01_MD: Dealer, Fleet, OEM, Institutional\nAll values of CLUB_CATG in ZIVF_CustomerMaster_01_MD: Champion, Club, Star, Retailer", db="SAP_S4", table="ZIVF_CustomerMaster_01_MD", kind="count"))
     except Exception as e:
@@ -1458,7 +1458,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * Join Zone, SKU, or Category tables ONLY when zone, SKU, or category dimensions/breakdowns are requested.
    - Customer Name: COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact."dealer_code") AS customer_name
    - Product Name: COALESCE(sk.MAKTX, sk.PROD_TITLE, fact."SKU") AS product_name
-   - Category Name: cat.CAT_DESC
+   - Category Name: cat."REP_CAT" (exclude non-tyre/blank: cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL') AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> '' AND TRIM(cat."REP_CAT") <> '0')
    - Territory Name: tm.NAME, Region Name: rm."region_name", Zone Name: zm.NAME
 
 4. CRITICAL SAP HANA CASE-SENSITIVITY & QUOTING RULES:
@@ -1469,7 +1469,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    - Region Master has LOWERCASE column names: rm."region_code", rm."region_name", rm."zone_code".
    - Date Master date column is MIXED-CASE: da."Date_".
    - Master views (CustomerMaster, SKUMaster, CategoryMaster, TerritoryMaster, ZoneMaster, SalesPlanTarget) have UPPERCASE column names:
-     cm.NAME1, cm.KUNNR, cm.KLABC, cm.BZIRK, sk.MATNR, sk.BRAND, sk.MAKTX, sk.CONSTUCTION, sk.TYRE_TYPE, cat.CAT_DESC, tm.NAME, tm.REGIO, zm.NAME, tgt.PLAN_VALUE, tgt.ORG_PLAN.
+     cm.NAME1, cm.KUNNR, cm.KLABC, cm.BZIRK, sk.MATNR, sk.BRAND, sk.MAKTX, sk.CONSTUCTION, sk.TYRE_TYPE, cat.REP_CAT, tm.NAME, tm.REGIO, zm.NAME, tgt.PLAN_VALUE, tgt.ORG_PLAN.
 
 5. QUERY SIMPLICITY & PERFORMANCE RULES:
    - KEEP QUERIES AS SIMPLE AND DIRECT AS POSSIBLE.
@@ -1494,12 +1494,15 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * "3 Wheeler" / "Auto" tyres: UPPER(TRIM(cat.CAT_DESC)) = '3WH'
       * "2/3 Wheeler" (Two & Three Wheelers): UPPER(TRIM(cat.CAT_DESC)) IN ('MOTOR', '3WH', 'SCOOTER')
       * "4 Wheeler" / Commercial tyres: UPPER(TRIM(cat.CAT_DESC)) NOT IN ('MOTOR', '3WH', 'SCOOTER', 'TR', 'NT', 'AL', 'IE')
-      * "TBR" (Truck & Bus Radial): UPPER(TRIM(cat.CAT_DESC)) = 'TBR'
-      * "PCR" (Passenger Car Radial): UPPER(TRIM(cat.CAT_DESC)) = 'PCR'
-      * "LCV" (Light Commercial Vehicle): UPPER(TRIM(cat.CAT_DESC)) = 'LCV'
-      * "Farm" / "Agriculture": UPPER(TRIM(cat.CAT_DESC)) = 'FARM'
-      * "OTR" (Off The Road): UPPER(TRIM(cat.CAT_DESC)) = 'OTR'
-      * Construction: sk.CONSTUCTION (Radial, Bias)
+      * "TBR" (Truck & Bus Radial): UPPER(TRIM(cat."REP_CAT")) = 'TBR'
+      * "PCR" / "CR" (Passenger Car Radial): UPPER(TRIM(cat."REP_CAT")) = 'PCR' (note: CR is CAT_CODE = '32' / CAT_DESC = 'CR', which maps to REP_CAT = 'PCR')
+      * "LCV" / "LCR": UPPER(TRIM(cat."REP_CAT")) IN ('LCR', 'LCB')
+      * "Farm" / "Agriculture": UPPER(TRIM(cat."REP_CAT")) = 'FARM'
+      * "OTR" (Off The Road): UPPER(TRIM(cat."REP_CAT")) = 'OTR'
+      * Construction (from SKU Master sk."CONSTUCTION"):
+        - Radial: TRIM(sk."CONSTUCTION") IN ('2', '5')
+        - Bias: TRIM(sk."CONSTUCTION") NOT IN ('2', '5') (all values other than '2' and '5' are Bias)
+        - NEVER write sk."CONSTUCTION" = 'RADIAL' or 'BIAS'! Always use IN ('2', '5') for Radial and NOT IN ('2', '5') for Bias.
       * Tyre Type: sk.TYRE_TYPE (TRUCK, LCV, CAR, 3W, SCV, FARM, OTR)
 
     - MEASURES & MONETARY METRICS (fact table columns):
@@ -1738,7 +1741,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      For zone-wise comparisons or rankings, prioritize Tyre Quantity ("Tyre_Quantity" / actual_sales_qty) as the primary metric and ORDER BY column instead of sales value/amount.
    - MINIMAL JOINS & COLUMNS ONLY (CRITICAL FOR PERFORMANCE):
      Always keep mandatory sales filters (indicator_cancel <> 'X', distribution_channel IN ('10', '50'), SPART IN ('10', '20'), LAND1 filter, CustomerMaster KLABC <> 'X', and rolling SalesHistory/CurrentSales boundary), EXCEPT do NOT add unrequested master joins or extra SELECT/GROUP BY columns!
-     * Only join ZIVR_SKUMaster_01_TR / ZIVF_CategoryMaster_01_TR (and select BRAND, CONSTUCTION, TYRE_TYPE, CAT_DESC, MAKTX) if the question asks for product, SKU, brand, category, construction, tyre type, or 2/3W vs 4W.
+     * Only join ZIVR_SKUMaster_01_TR / ZIVF_CategoryMaster_01_TR (and select BRAND, CONSTUCTION, TYRE_TYPE, REP_CAT, MAKTX) if the question asks for product, SKU, brand, category, construction, tyre type, or 2/3W vs 4W.
      * Only join ZIVF_TerritoryMaster_01_TR / ZIVF_RegionMaster_MD_01 / ZIVF_ZoneMaster_01_TR when the question asks for territory, region, or zone.
      * Only select COUNT(DISTINCT invoice_number) or volume if explicitly asked. Keeping queries lean prevents HANA timeouts and memory errors.
 
@@ -3493,7 +3496,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "you MUST join the corresponding Master table to the point and SELECT the human-readable NAME / DESCRIPTION:\n"
                 "- For Customer Name: ALWAYS join (fact.\"dealer_code\" = cm.KUNNR OR LTRIM(fact.\"dealer_code\", '0') = LTRIM(cm.KUNNR, '0')) and SELECT COALESCE(NULLIF(TRIM(cm.NAME1), ''), NULLIF(TRIM(cm.BNAME), ''), fact.\"dealer_code\") AS customer_name, fact.\"dealer_code\" AS customer_code.\n"
                 "- For Product/SKU: Join fact.\"SKU\" = sk.MATNR and SELECT COALESCE(sk.MAKTX, sk.PROD_TITLE, fact.\"SKU\") AS product_name, fact.\"SKU\" AS sku_code, sk.BRAND.\n"
-                "- For Category: Join sk.CAT_CODE = cat.CAT_CODE and SELECT cat.CAT_DESC AS category_name, cat.CAT_CODE AS category_code.\n"
+                "- For Category: Use INNER JOIN ZIVR_SKUMaster_01_TR sk ON TRIM(sk.\"MATNR\") = TRIM(fact.\"SKU\") and INNER JOIN ZIVF_CategoryMaster_01_TR cat ON TRIM(cat.\"CAT_CODE\") = TRIM(sk.\"CAT_CODE\"), SELECT TRIM(cat.\"REP_CAT\") AS category_name, GROUP BY TRIM(cat.\"REP_CAT\"), and filter out non-tyre/empty categories: cat.\"CAT_CODE\" NOT IN ('TR', 'NT', 'AL') AND cat.\"REP_CAT\" IS NOT NULL AND TRIM(cat.\"REP_CAT\") <> '' AND TRIM(cat.\"REP_CAT\") <> '0'. (When comparing periods across CTEs by category, join on category_name / REP_CAT.)\n"
                 "- For Territory/Region/Zone: SELECT tm.NAME AS territory_name, tm.BZIRK AS territory_code, rm.\"region_name\", rm.\"region_code\", zm.NAME AS zone_name.\n"
                 "ALWAYS select BOTH the human-readable Name (for UI display) AND the Code (for safe JOINs across CTEs/subqueries)!\n\n"
                 "CRITICAL RULES FOR ACTUAL VS TARGET / PLAN COMPARISONS:\n"
@@ -4267,7 +4270,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         run_query += cat_j
                                     run_query = re.sub(
                                         r'(UPPER\(TRIM\(sk\.TYRE_TYPE\)\)\s*LIKE\s*\'%TBR%\')',
-                                        "(UPPER(TRIM(cat.CAT_DESC)) = 'TBR' OR (UPPER(TRIM(sk.TYRE_TYPE)) = 'TRUCK' AND UPPER(TRIM(sk.CONSTUCTION)) = 'RADIAL'))",
+                                        "(UPPER(TRIM(cat.\"REP_CAT\")) = 'TBR' OR (UPPER(TRIM(sk.TYRE_TYPE)) = 'TRUCK' AND TRIM(sk.\"CONSTUCTION\") IN ('2', '5')))",
                                         run_query,
                                         flags=re.I
                                     )
