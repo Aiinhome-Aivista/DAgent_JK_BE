@@ -1520,6 +1520,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
    - SUBQUERY & CTE JOIN KEY HYGIENE (LEADING ZEROS):
      Whenever comparing dealer/customer codes between CTEs, tables, or subqueries, ALWAYS wrap in LTRIM:
      ON (LTRIM(ad.dealer_code, '0') = LTRIM(rs.dealer_code, '0'))
+     NEVER join dealer/customer CTEs on `customer_name` alone (multiple dealers share the same name, causing Cartesian explosion)—ALWAYS join on `LTRIM("dealer_code", '0')`.
    - TARGET VS ACTUAL / PLAN ACHIEVEMENT RULES (STRICT CTE ARCHITECTURE):
      Target view ("SAP_S4"."ZIVF_SD_Sales_Plan_Target_01_TR") is at monthly planning grain (TERR_CODE, REG_CODE, YMONTH, MAT_TYPE).
      Target & Plan Metrics (from ZIVF_SD_Sales_Plan_Target_01_TR tgt):
