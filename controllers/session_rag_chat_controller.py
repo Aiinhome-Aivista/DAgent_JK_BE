@@ -1516,7 +1516,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * "GST" / "Tax": SUM(fact."gst")
       * "Volume": SUM(fact."volume") AS total_volume
       * "Quantity" / "Tyre Quantity" / "Units" / "Qty": SUM(fact."Tyre_Quantity") AS total_tyre_quantity
-   - CTE AGGREGATION RULE (NO FAN-OUT): Whenever joining two CTEs (e.g. current_period vs prior_period), BOTH CTEs MUST be pre-aggregated with `GROUP BY` at the exact same grain (e.g. `GROUP BY dealer_code`) before joining—never join an unaggregated raw-invoice CTE to an aggregated CTE.
+   - CTE AGGREGATION RULE (NO FAN-OUT): Whenever joining two CTEs (e.g. current_period vs prior_period), BOTH CTEs MUST be pre-aggregated with `GROUP BY` at the exact same grain (e.g. `GROUP BY dealer_code`) before joining—never join an unaggregated raw-invoice CTE to an aggregated CTE. Every column referenced on a CTE alias in the outer query MUST be explicitly selected in that CTE's SELECT list (never reference raw columns like `n."invoice_number"` in the outer query if the CTE already aggregated them).
    - SUBQUERY & CTE JOIN KEY HYGIENE (LEADING ZEROS):
      Whenever comparing dealer/customer codes between CTEs, tables, or subqueries, ALWAYS wrap in LTRIM:
      ON (LTRIM(ad.dealer_code, '0') = LTRIM(rs.dealer_code, '0'))
