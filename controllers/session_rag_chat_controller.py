@@ -1742,7 +1742,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      For zone-wise comparisons or rankings, prioritize Tyre Quantity ("Tyre_Quantity" / actual_sales_qty) as the primary metric and ORDER BY column instead of sales value/amount.
    - MINIMAL JOINS & COLUMNS ONLY (CRITICAL FOR PERFORMANCE):
      Always keep mandatory sales filters (indicator_cancel <> 'X', distribution_channel IN ('10', '50'), SPART IN ('10', '20'), LAND1 filter, CustomerMaster KLABC <> 'X', and rolling SalesHistory/CurrentSales boundary), EXCEPT do NOT add unrequested master joins or extra SELECT/GROUP BY columns!
-     * Only join ZIVR_SKUMaster_01_TR / ZIVF_CategoryMaster_01_TR (and select BRAND, CONSTUCTION, TYRE_TYPE, REP_CAT, MAKTX) if the question asks for product, SKU, brand, category, construction, tyre type, or 2/3W vs 4W.
+     * Only join ZIVR_SKUMaster_01_TR / ZIVF_CategoryMaster_01_TR when the question asks for product, SKU, brand, category, construction, tyre type, or 2/3W vs 4W.
+     * STRICT GROUP-BY GRANULARITY: When the user asks for "category-wise" / "by category", ONLY select and GROUP BY `cat."REP_CAT"` (use `ZIVR_SKUMaster_01_TR` only to join `ZIVF_CategoryMaster_01_TR`, and NEVER select or GROUP BY `SKU`, `MAKTX`, `BRAND`, `CONSTUCTION`, or `TYRE_TYPE` unless explicitly requested).
      * Only join ZIVF_TerritoryMaster_01_TR / ZIVF_RegionMaster_MD_01 / ZIVF_ZoneMaster_01_TR when the question asks for territory, region, or zone.
      * Only select COUNT(DISTINCT invoice_number) or volume if explicitly asked. Keeping queries lean prevents HANA timeouts and memory errors.
 
