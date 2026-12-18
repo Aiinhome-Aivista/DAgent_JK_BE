@@ -1478,6 +1478,7 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
      * For older/closed periods strictly before `MIN("invoice_date")` of CurrentSales: query "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
      * For any current/recent period, full year, or month/range that overlaps or may straddle the rolling boundary: ALWAYS combine BOTH tables via `UNION ALL` using the dynamic boundary subquery `(SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")` (`SalesHistory` `< boundary` `UNION ALL` `CurrentSales` `>= boundary`). Only query `CurrentSales` alone when asking for today/yesterday/latest few days.
    - STRICT SALES VALUE RULE: When the user asks for sales, total sales, sales value, or revenue, ALWAYS use SUM(fact."ndp_value") AS total_sales_value (NEVER include invoice_value and NEVER fall back to invoice_value unless the user explicitly asks for "invoice value" / "gross value"). When asked specifically for NDP / NDP value, return SUM(fact."ndp_value") AS total_ndp_value. NEVER write "GROUP BY ()"!
+   - PERCENTAGE CHANGE RULE: NEVER use `NULLIF(COALESCE(prior, 1), 0)` in percentage change formulas (that divides by `1` when `prior` is `NULL`). Always use `NULLIF(prior, 0)` so zero or missing prior values return `NULL`.
    - CRITICAL CASE-INSENSITIVE TEXT FILTERING:
      ALWAYS use case-insensitive matching with UPPER and LIKE or TRIM: e.g. UPPER(TRIM(rm."region_name")) LIKE UPPER('%Jaipur%')
    - DISTRIBUTION CHANNEL MAPPING:
@@ -2366,7 +2367,7 @@ def _build_business_map(table_cols, workspace_id):
     
     # Defaults (Fallback if no config found)
     FACT_TABLE_HINTS = ["currentsales", "zpvf_sd_currentsales_01_tr", "invoice", "sales", "saleshistory", "zpvf_sd_saleshistory_01_tr"]
-    MEASURE_COLUMN   = "invoice_value"
+    MEASURE_COLUMN   = "ndp_value"
     DIMENSIONS = [
         {
             "label":    "product",
