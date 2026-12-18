@@ -1498,7 +1498,8 @@ CANONICAL DATA MODEL & RELATIONSHIP GRAPH (OFFICIAL):
       * "2/3 Wheeler" (Two & Three Wheelers): UPPER(TRIM(cat.CAT_DESC)) IN ('MOTOR', '3WH', 'SCOOTER')
       * "4 Wheeler" / Commercial tyres: UPPER(TRIM(cat.CAT_DESC)) NOT IN ('MOTOR', '3WH', 'SCOOTER', 'TR', 'NT', 'AL', 'IE')
       * "TBR" (Truck & Bus Radial): UPPER(TRIM(cat."REP_CAT")) = 'TBR'
-      * "PCR" / "CR" (Passenger Car Radial): UPPER(TRIM(cat."REP_CAT")) = 'PCR' (note: CR is CAT_CODE = '32' / CAT_DESC = 'CR', which maps to REP_CAT = 'PCR')
+      * "PCR" / "CR" (Passenger Car Radial): ALWAYS join ZIVF_CategoryMaster_01_TR cat and filter (UPPER(TRIM(cat."REP_CAT")) = 'PCR' OR UPPER(TRIM(cat."CAT_DESC")) = 'CR' OR TRIM(cat."CAT_CODE") = '32'). NEVER filter sk."TYRE_TYPE" = 'CAR'!
+      * NEVER use sk."TYRE_TYPE" for category names (CR, PCR, TBR, TBB, LCR, LCB, SCR, SCB, FARM, etc.) — always use Category Master cat."REP_CAT" / cat."CAT_DESC" / cat."CAT_CODE".
       * "LCV" / "LCR": UPPER(TRIM(cat."REP_CAT")) IN ('LCR', 'LCB')
       * "Farm" / "Agriculture": UPPER(TRIM(cat."REP_CAT")) = 'FARM'
       * "OTR" (Off The Road): UPPER(TRIM(cat."REP_CAT")) = 'OTR'
