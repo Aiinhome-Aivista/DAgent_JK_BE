@@ -3512,11 +3512,12 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                 "  * NEVER confuse fact.\"volume\" (Sales Volume) with fact.\"Tyre_Quantity\" (Tyre Units) — keep them as distinct columns.\n"
                 "  * For percentage change across periods, use CASE WHEN COALESCE(prior_val, 0) = 0 THEN NULL ELSE ROUND((curr_val - prior_val) * 100.0 / prior_val, 2) END — NEVER use COALESCE(prior_val, 1)!\n"
                 "- STRICT QUARTERLY & \"LAST 3 QUARTERS\" RULES:\n"
-                "  * JK Tyre uses Financial Year (Apr-Mar) quarters in ZITR_DayAttribute_01_TR: Q1 = Apr-Jun, Q2 = Jul-Sep, Q3 = Oct-Dec, Q4 = Jan-Mar (use da.\"FIN_YEAR\" + da.\"QTR\" or da.\"REP_QTR\").\n"
+                "  * JK Tyre uses Financial Year (Apr-Mar) quarters in ZITR_DayAttribute_01_TR: da.\"QTR\" stores SINGLE-DIGIT STRINGS '1', '2', '3', '4' (NEVER 'Q1', 'Q2', 'Q3', 'Q4'!): '1' = Q1 (Apr-Jun), '2' = Q2 (Jul-Sep), '3' = Q3 (Oct-Dec), '4' = Q4 (Jan-Mar).\n"
+                "  * ALWAYS filter by da.\"FIN_YEAR\" = '2026' (or the requested FY) so quarters from 2024/2025 are not mixed together!\n"
                 "  * NEVER split two different quarters into separate CTEs and join on `curr.quarter = prev.quarter` (different quarters have different QTR numbers, causing 0 matches and fake -100% drops!).\n"
                 "  * For \"last 3 quarters\" (e.g. FY 2026 Q1 Apr-Jun, Q2 Jul-Sep, Q3 Oct-Dec till date) and \"decreasing/declining performance over last 3 quarters\":\n"
-                "    1. Aggregate in ONE single CTE per dealer_code across the 3 quarters using conditional SUM(CASE WHEN ... END) columns (q1_sales, q2_sales, q3_sales and q1_qty, q2_qty, q3_qty) from SalesHistory UNION ALL CurrentSales joined with ZITR_DayAttribute_01_TR.\n"
-                "    2. Filter for real decline: q1_sales > 0 AND q2_sales < q1_sales AND q3_sales < q2_sales, and order by largest decline (q3_sales - q1_sales) ASC (or pct_change ASC).\n"
+                "    1. Aggregate in ONE single CTE per dealer_code across the 3 quarters using conditional SUM(CASE WHEN da.\"QTR\" = '1' ... END) columns (q1_sales, q2_sales, q3_sales and q1_qty, q2_qty, q3_qty) from SalesHistory UNION ALL CurrentSales joined with ZITR_DayAttribute_01_TR (WHERE da.\"FIN_YEAR\" = '2026' AND da.\"QTR\" IN ('1', '2', '3')).\n"
+                "    2. Use COALESCE(q2_sales, 0) and COALESCE(q3_sales, 0) so zero-sale quarters are not NULL, and filter: COALESCE(q1_sales, 0) > 0 AND COALESCE(q2_sales, 0) < COALESCE(q1_sales, 0) AND COALESCE(q3_sales, 0) < COALESCE(q2_sales, 0), ordered by pct_change ASC (or (COALESCE(q3_sales, 0) - COALESCE(q1_sales, 0)) ASC).\n"
                 "    3. Explicitly note in the answer if the latest quarter (e.g. Q3 Oct-Dec) is ongoing till date.\n\n"
                 "CRITICAL RULES FOR ACTUAL VS TARGET / PLAN COMPARISONS:\n"
                 "1. TARGET-ONLY QUERIES (NO ACTUAL SALES REQUESTED):\n"
@@ -4279,6 +4280,10 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         count=1,
                                         flags=re.I
                                     )
+
+                                # Auto-heal: Normalize QTR literals ('Q1'..'Q4' -> '1'..'4') if ZITR_DayAttribute_01_TR is used
+                                if "ZITR_DayAttribute_01_TR" in run_query:
+                                    run_query = re.sub(r"(\b(?:quarter|QTR)\"?\s*=\s*)'Q([1-4])'", r"\1'\2'", run_query, flags=re.I)
 
                                 # Auto-heal: Strip bogus CAT_DESC = 'TYRE' and rewrite TYRE_TYPE = 'CAR' to CR/PCR category
                                 run_query = re.sub(
