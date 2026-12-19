@@ -132,7 +132,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
    - Fact columns (lowercase/mixed-case, MUST quote): "invoice_number", "invoice_date", "dealer_code", "SKU", "volume", "Tyre_Quantity", "ndp_value", "invoice_value", "taxable_value", "total_discount", "gst", "distribution_channel", "indicator_cancel", "SPART", "LAND1".
    - Customer (cm): COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), fact."dealer_code") AS customer_name. Always include fact."dealer_code" / cm."KUNNR" when listing/ranking customers.
    - Geography (LEFT JOIN when territory/region/zone OR any customer/dealer listing/ranking is asked, so territory_name and region_name are included):
-     * Territory (tm): "ZIVF_TerritoryMaster_01_TR" ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") -> tm."NAME" AS territory_name
+     * Territory (tm): "ZIVF_TerritoryMaster_01_TR" ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") -> tm."NAME" AS territory_name (NEVER join TerritoryMaster on tm."KUNNR"—always carry cm."BZIRK" or join CustomerMaster first).
      * Region (rm): "ZIVF_RegionMaster_MD_01" ON TRIM(rm."region_code") = TRIM(tm."REGIO") -> rm."region_name" (lowercase!)
      * Zone (zm): "ZIVF_ZoneMaster_01_TR" ON TRIM(zm."P_ZONE") = TRIM(rm."zone_code") -> zm."NAME" AS zone_name ('NORTH','WEST','SOUTH','EAST','CENTRAL')
    - Product / Category (JOIN only when product/SKU/brand/category/construction/tyre type is asked):
@@ -150,6 +150,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
      * Pre-aggregate BOTH CTEs with GROUP BY at the exact same grain before joining.
      * NEVER join dealer CTEs on customer_name alone; ALWAYS join on LTRIM("dealer_code", '0').
      * NEVER use SAP HANA reserved words (`prior`, `order`, `group`, `user`, `date`, `level`) as unquoted aliases (use `pm` or `prev` instead of `prior`).
+     * NEVER nest aggregate functions like `MAX(CASE WHEN ... THEN SUM(...) END)`—use `SUM(CASE WHEN ... THEN col ELSE 0 END)` directly.
      * For Target vs Actual: ONLY join `ZIVF_SD_Sales_Plan_Target_01_TR` when the user explicitly asks for target/plan/achievement; aggregate Sales and Target in separate CTEs, then join on dimension key (or CROSS JOIN for company-wide). Always write `COALESCE(SUM(col), 0)`—NEVER `SUM(col, 0)`.
    - ORDERING: Alphabetical ASC on entity name for breakdowns; metric DESC/ASC only when ranking (Top/Bottom/Highest/Lowest). Case-insensitive text filter: UPPER(TRIM(col)) LIKE UPPER('%val%').
 
