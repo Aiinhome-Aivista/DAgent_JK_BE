@@ -3784,7 +3784,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             count=1,
                                             flags=re.I
                                         )
-                                        f_alias = ""
+                                        f_alias = "fact"
 
                                     dlr_ref = f'{f_alias}."dealer_code"' if f_alias else '"dealer_code"'
                                     if "ZIVF_CustomerMaster_01_MD" not in branch_sql:
@@ -3851,7 +3851,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                                 f_al = m_al.group(1)
                                                 end_from_idx = close_idx2 + 1 + m_al.end()
                                             else:
-                                                f_al = "fact"
+                                                f_al = ""
                                                 end_from_idx = close_idx2 + 1
 
                                             after_from = run_query[end_from_idx:]
