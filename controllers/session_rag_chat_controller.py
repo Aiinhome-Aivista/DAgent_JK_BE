@@ -3769,11 +3769,12 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                             count=1,
                                             flags=re.I
                                         )
-                                        f_alias = "fact"
+                                        f_alias = ""
 
+                                    dlr_ref = f'{f_alias}."dealer_code"' if f_alias else '"dealer_code"'
                                     if "ZIVF_CustomerMaster_01_MD" not in branch_sql:
                                         if not re.search(r'\b(customer|dealer|client|account)\b', question_str, re.I):
-                                            cm_filter = f'EXISTS (SELECT 1 FROM "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm WHERE LTRIM(cm."KUNNR", \'0\') = LTRIM({f_alias}."dealer_code", \'0\') AND COALESCE(cm."KLABC", \'\') <> \'X\')'
+                                            cm_filter = f'EXISTS (SELECT 1 FROM "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm WHERE LTRIM(cm."KUNNR", \'0\') = LTRIM({dlr_ref}, \'0\') AND COALESCE(cm."KLABC", \'\') <> \'X\')'
                                             if re.search(r'\bWHERE\s+', branch_sql, re.I):
                                                 branch_sql = re.sub(r'(\bWHERE\s+)', f'\\1{cm_filter} AND ', branch_sql, count=1, flags=re.I)
                                             else:
@@ -3840,7 +3841,8 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
 
                                             after_from = run_query[end_from_idx:]
                                             if "ZIVF_CustomerMaster_01_MD" not in after_from:
-                                                cm_filter = f'EXISTS (SELECT 1 FROM "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm WHERE LTRIM(cm."KUNNR", \'0\') = LTRIM({f_al}."dealer_code", \'0\') AND COALESCE(cm."KLABC", \'\') <> \'X\')'
+                                                dlr_ref_2 = f'{f_al}."dealer_code"' if f_al else '"dealer_code"'
+                                                cm_filter = f'EXISTS (SELECT 1 FROM "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm WHERE LTRIM(cm."KUNNR", \'0\') = LTRIM({dlr_ref_2}, \'0\') AND COALESCE(cm."KLABC", \'\') <> \'X\')'
                                                 if re.search(r'\bWHERE\s+', after_from, re.I):
                                                     after_from = re.sub(r'(\bWHERE\s+)', rf'\1{cm_filter} AND ', after_from, count=1, flags=re.I)
                                                 elif re.search(r'\b(GROUP\s+BY|ORDER\s+BY|LIMIT)\b', after_from, re.I):
