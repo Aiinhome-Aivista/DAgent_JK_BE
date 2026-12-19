@@ -422,7 +422,15 @@ def _call_mistral_cloud(messages, json_mode, temperature, api_key, model_name, b
         payload["response_format"] = {"type": "json_object"}
     res = http_session.post(url, json=payload, headers=headers, timeout=timeout)
     res.raise_for_status()
-    return res.json()["choices"][0]["message"]["content"].strip()
+    content = res.json()["choices"][0]["message"]["content"]
+    if isinstance(content, list):
+        text_parts = [
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        ]
+        return "\n".join(text_parts).strip()
+    return content.strip()
 
 
 def _call_local(messages, json_mode, temperature, api_key, model_name, base_url, timeout=600):
