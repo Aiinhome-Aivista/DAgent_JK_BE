@@ -125,19 +125,20 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
    - Channel & Division: fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20')
    - Country Key: ((fact."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(fact."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT')) OR (fact."distribution_channel" IN ('50', 50) AND fact."LAND1" IN ('NP', 'BT')))
    - Cancellations: COALESCE(fact."indicator_cancel", '') <> 'X' (never join CancelledSalesInvoice across 30M rows).
+   - Filter Placement: Always apply `distribution_channel`, `SPART`, `LAND1`, and `indicator_cancel` directly inside the `fact` subquery/CTE, never in a downstream CTE.
    - Customer Master: JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(fact."dealer_code", '0') = LTRIM(cm."KUNNR", '0') AND COALESCE(cm."KLABC", '') <> 'X'.
 
 3. EXACT COLUMN CASING & MASTER JOINS (JOIN ONLY WHAT IS NEEDED):
    - Fact columns (lowercase/mixed-case, MUST quote): "invoice_number", "invoice_date", "dealer_code", "SKU", "volume", "Tyre_Quantity", "ndp_value", "invoice_value", "taxable_value", "total_discount", "gst", "distribution_channel", "indicator_cancel", "SPART", "LAND1".
    - Customer (cm): COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), fact."dealer_code") AS customer_name. Always include fact."dealer_code" / cm."KUNNR" when listing/ranking customers.
-   - Geography (LEFT JOIN only when territory/region/zone or customer listing is asked):
+   - Geography (LEFT JOIN when territory/region/zone OR any customer/dealer listing/ranking is asked, so territory_name and region_name are included):
      * Territory (tm): "ZIVF_TerritoryMaster_01_TR" ON TRIM(tm."BZIRK") = TRIM(cm."BZIRK") -> tm."NAME" AS territory_name
      * Region (rm): "ZIVF_RegionMaster_MD_01" ON TRIM(rm."region_code") = TRIM(tm."REGIO") -> rm."region_name" (lowercase!)
      * Zone (zm): "ZIVF_ZoneMaster_01_TR" ON TRIM(zm."P_ZONE") = TRIM(rm."zone_code") -> zm."NAME" AS zone_name ('NORTH','WEST','SOUTH','EAST','CENTRAL')
    - Product / Category (JOIN only when product/SKU/brand/category/construction/tyre type is asked):
      * SKU (sk): "ZIVR_SKUMaster_01_TR" ON TRIM(sk."MATNR") = TRIM(fact."SKU") -> sk."MAKTX", sk."BRAND", sk."TYRE_TYPE", sk."CONSTUCTION" (note spelling: CONSTUCTION; '2' or '5' = Radial, else Bias).
      * Category (cat): "ZIVF_CategoryMaster_01_TR" ON TRIM(cat."CAT_CODE") = TRIM(sk."CAT_CODE") -> cat."REP_CAT".
-   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR".
+   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR". For multi-quarter or full-year queries, filter using da."FIN_YEAR" / da."QTR" ONLY—never add a 90-day CURRENT_DATE cutoff inside the fact subquery.
 
 4. METRICS & STRICT GRANULARITY:
    - Sales / Revenue / Turnover: STRICTLY SUM(fact."ndp_value") AS total_sales_value (NEVER use invoice_value unless user explicitly asks for "invoice value" / "gross value").
@@ -149,7 +150,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
      * Pre-aggregate BOTH CTEs with GROUP BY at the exact same grain before joining.
      * NEVER join dealer CTEs on customer_name alone; ALWAYS join on LTRIM("dealer_code", '0').
      * NEVER use SAP HANA reserved words (`prior`, `order`, `group`, `user`, `date`, `level`) as unquoted aliases (use `pm` or `prev` instead of `prior`).
-     * For Target vs Actual: aggregate Sales and Target in separate CTEs, then join on dimension key (or CROSS JOIN for company-wide).
+     * For Target vs Actual: ONLY join `ZIVF_SD_Sales_Plan_Target_01_TR` when the user explicitly asks for target/plan/achievement; aggregate Sales and Target in separate CTEs, then join on dimension key (or CROSS JOIN for company-wide). Always write `COALESCE(SUM(col), 0)`—NEVER `SUM(col, 0)`.
    - ORDERING: Alphabetical ASC on entity name for breakdowns; metric DESC/ASC only when ranking (Top/Bottom/Highest/Lowest). Case-insensitive text filter: UPPER(TRIM(col)) LIKE UPPER('%val%').
 
 5. OUTPUT FORMAT (JSON ONLY):
