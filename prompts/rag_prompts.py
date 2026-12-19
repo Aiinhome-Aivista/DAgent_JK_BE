@@ -152,6 +152,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
    - CTE & ALIAS HYGIENE:
      * Pre-aggregate BOTH CTEs with GROUP BY at the exact same grain before joining.
      * NEVER join dealer CTEs on customer_name alone; ALWAYS join on LTRIM("dealer_code", '0').
+     * For "last 3 quarters" / decreasing quarterly performance: compute `q1_sales_value`, `q2_sales_value`, `q3_sales_value` (and `q1_qty`, `q2_qty`, `q3_qty`) directly in ONE CTE using `SUM(CASE WHEN da."QTR" = '1' THEN fact."ndp_value" ELSE 0 END)` (with `da."FIN_YEAR" = '2026'`), then filter `q1_sales_value > 0 AND q2_sales_value < q1_sales_value AND q3_sales_value < q2_sales_value AND q3_sales_value > 0` in the outer SELECT (use consistent column aliases, no extra intermediate CTE needed).
      * NEVER use SAP HANA reserved words (`prior`, `order`, `group`, `user`, `date`, `level`) as unquoted aliases (use `pm` or `prev` instead of `prior`).
      * NEVER nest aggregate functions like `MAX(CASE WHEN ... THEN SUM(...) END)`—use `SUM(CASE WHEN ... THEN col ELSE 0 END)` directly.
      * For Target vs Actual: ONLY join `ZIVF_SD_Sales_Plan_Target_01_TR` when the user explicitly asks for target/plan/achievement; aggregate Sales and Target in separate CTEs, then join on dimension key (or CROSS JOIN for company-wide). Always write `COALESCE(SUM(col), 0)`—NEVER `SUM(col, 0)`.

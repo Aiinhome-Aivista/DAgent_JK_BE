@@ -3708,6 +3708,21 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 # Auto-heal: Normalize QTR literals ('Q1'..'Q4' -> '1'..'4') if ZITR_DayAttribute_01_TR is used
                                 if "ZITR_DayAttribute_01_TR" in run_query:
                                     run_query = re.sub(r"(\b(?:quarter|QTR)\"?\s*=\s*)'Q([1-4])'", r"\1'\2'", run_query, flags=re.I)
+                                    run_query = re.sub(r"'Q([1-4])'", lambda m: f"'{m.group(1)}'" if re.search(r'\b(?:QTR|quarter)\b', run_query, re.I) else m.group(0), run_query, flags=re.I)
+
+                                # Auto-heal: Normalize CONSTUCTION = 'RADIAL'/'BIAS' to JK Tyre codes ('2','5' = Radial, else Bias)
+                                run_query = re.sub(
+                                    r'(?:UPPER\s*\(\s*TRIM\s*\(\s*)?(?:[a-zA-Z0-9_]+\.)?"?CONSTUCTION"?\s*\)?\s*\)?\s*=\s*\'RADIAL\'',
+                                    'TRIM(sk."CONSTUCTION") IN (\'2\', \'5\')',
+                                    run_query,
+                                    flags=re.I
+                                )
+                                run_query = re.sub(
+                                    r'(?:UPPER\s*\(\s*TRIM\s*\(\s*)?(?:[a-zA-Z0-9_]+\.)?"?CONSTUCTION"?\s*\)?\s*\)?\s*=\s*\'BIAS\'',
+                                    'TRIM(sk."CONSTUCTION") NOT IN (\'2\', \'5\')',
+                                    run_query,
+                                    flags=re.I
+                                )
 
                                 # Auto-heal: Strip bogus CAT_DESC = 'TYRE' and rewrite TYRE_TYPE = 'CAR' to CR/PCR category
                                 run_query = re.sub(
@@ -3718,7 +3733,7 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                 )
                                 run_query = re.sub(
                                     r'(?:UPPER\s*\(\s*TRIM\s*\(\s*)?sk\."?TYRE_TYPE"?\s*\)?\s*\)?\s*=\s*\'CAR\'',
-                                    '(UPPER(TRIM(cat."CAT_DESC")) = \'CR\' OR TRIM(sk."CAT_CODE") = \'32\')' if 'ZIVF_CategoryMaster_01_TR' in run_query else 'TRIM(sk."CAT_CODE") = \'32\'',
+                                    'UPPER(TRIM(cat."REP_CAT")) = \'PCR\'' if 'ZIVF_CategoryMaster_01_TR' in run_query else 'TRIM(sk."CAT_CODE") IN (\'32\', \'42\')',
                                     run_query,
                                     flags=re.I
                                 )
@@ -3840,13 +3855,18 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                                 end_from_idx = close_idx2 + 1
 
                                             after_from = run_query[end_from_idx:]
-                                            if "ZIVF_CustomerMaster_01_MD" not in after_from:
+                                            # Restrict WHERE/CustomerMaster check to the current SELECT block (before GROUP BY / ORDER BY / LIMIT / closing ')')
+                                            _blk_end_m = re.search(r'\b(GROUP\s+BY|ORDER\s+BY|LIMIT)\b|\)', after_from, re.I)
+                                            _blk_head = after_from[:_blk_end_m.start()] if _blk_end_m else after_from
+                                            if "ZIVF_CustomerMaster_01_MD" not in _blk_head and "ZIVF_CustomerMaster_01_MD" not in run_query:
                                                 dlr_ref_2 = f'{f_al}."dealer_code"' if f_al else '"dealer_code"'
                                                 cm_filter = f'EXISTS (SELECT 1 FROM "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm WHERE LTRIM(cm."KUNNR", \'0\') = LTRIM({dlr_ref_2}, \'0\') AND COALESCE(cm."KLABC", \'\') <> \'X\')'
-                                                if re.search(r'\bWHERE\s+', after_from, re.I):
+                                                if re.search(r'\bWHERE\s+', _blk_head, re.I):
                                                     after_from = re.sub(r'(\bWHERE\s+)', rf'\1{cm_filter} AND ', after_from, count=1, flags=re.I)
                                                 elif re.search(r'\b(GROUP\s+BY|ORDER\s+BY|LIMIT)\b', after_from, re.I):
                                                     after_from = re.sub(r'(\b(GROUP\s+BY|ORDER\s+BY|LIMIT)\b)', rf'\nWHERE {cm_filter}\n\1', after_from, count=1, flags=re.I)
+                                                elif _blk_end_m:
+                                                    after_from = after_from[:_blk_end_m.start()] + f"\nWHERE {cm_filter}\n" + after_from[_blk_end_m.start():]
                                                 else:
                                                     after_from = after_from.rstrip('; \t\r\n') + f"\nWHERE {cm_filter}"
                                             else:
