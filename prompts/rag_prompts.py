@@ -138,7 +138,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
    - Product / Category (JOIN only when product/SKU/brand/category/construction/tyre type is asked):
      * SKU (sk): "ZIVR_SKUMaster_01_TR" ON TRIM(sk."MATNR") = TRIM(fact."SKU") -> sk."MAKTX", sk."BRAND", sk."TYRE_TYPE", sk."CONSTUCTION" (note spelling: CONSTUCTION; '2' or '5' = Radial, else Bias).
      * Category (cat): "ZIVF_CategoryMaster_01_TR" ON TRIM(cat."CAT_CODE") = TRIM(sk."CAT_CODE") -> cat."REP_CAT".
-   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR". For multi-quarter or full-year queries, filter using da."FIN_YEAR" / da."QTR" ONLY—never add a 90-day CURRENT_DATE cutoff inside the fact subquery.
+   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR". For multi-quarter or full-year queries, filter using da."FIN_YEAR" / da."QTR" ONLY—never add `ADD_DAYS(CURRENT_DATE, -90)` or `ADD_MONTHS(CURRENT_DATE, -3)` inside the fact subquery.
 
 4. METRICS & STRICT GRANULARITY:
    - Sales / Revenue / Turnover: STRICTLY SUM(fact."ndp_value") AS total_sales_value (NEVER use invoice_value unless user explicitly asks for "invoice value" / "gross value").
