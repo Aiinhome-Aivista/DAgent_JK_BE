@@ -117,15 +117,17 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
    - "SAP_S4"."ZIVF_SD_Sales_Plan_Target_01_TR": Monthly sales targets (PLAN_VALUE, REV_PLAN_VAL, ORG_PLAN, REV_PLAN).
    - ROLLING WINDOW RULE:
      * Closed historical periods (any prior year e.g. 2020-2025, or any closed month older than the last 2 months): query ONLY "SAP_S4"."ZPVF_SD_SalesHistory_01_TR".
-     * Recent/straddling periods or full current year: UNION ALL raw rows from SalesHistory (< boundary) and CurrentSales (>= boundary) using:
-       (SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")
+     * Recent/straddling periods or full current year: UNION ALL raw rows from SalesHistory (< boundary) and CurrentSales (>= boundary):
+       - SalesHistory branch MUST ALWAYS include: `"invoice_date" < (SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")`
+       - CurrentSales branch MUST ALWAYS include: `"invoice_date" >= (SELECT COALESCE(MIN("invoice_date"), '9999-12-31') FROM "SAP_S4"."ZPVF_SD_CurrentSales_01_TR")`
+       (NEVER omit `< boundary` on SalesHistory or rows will be double-counted!)
      * Never put GROUP BY inside individual UNION ALL branches; UNION ALL raw rows first, then JOIN and GROUP BY once on the outer `fact`.
 
 2. MANDATORY FILTERS (APPLY BY DEFAULT UNLESS USER ASKS FOR OEM=20, STU=30, DEF=40, OR ALL CHANNELS):
    - Channel & Division: fact."distribution_channel" IN ('10', '50') AND fact."SPART" IN ('10', '20')
    - Country Key: ((fact."distribution_channel" IN ('10', 10) AND COALESCE(NULLIF(fact."LAND1", ''), 'IN') IN ('IN', 'NP', 'BT')) OR (fact."distribution_channel" IN ('50', 50) AND fact."LAND1" IN ('NP', 'BT')))
    - Cancellations: COALESCE(fact."indicator_cancel", '') <> 'X' (never join CancelledSalesInvoice across 30M rows).
-   - Filter Placement: Always apply `distribution_channel`, `SPART`, `LAND1`, and `indicator_cancel` directly inside the `fact` subquery/CTE, never in a downstream CTE.
+   - Filter Placement: Always apply `distribution_channel`, `SPART`, `LAND1` (Country Key), and `indicator_cancel` directly inside BOTH the `SalesHistory` and `CurrentSales` `fact` branches, never in a downstream CTE and never omit `LAND1`.
    - Customer Master: JOIN "SAP_S4"."ZIVF_CustomerMaster_01_MD" cm ON LTRIM(fact."dealer_code", '0') = LTRIM(cm."KUNNR", '0') AND COALESCE(cm."KLABC", '') <> 'X'.
 
 3. EXACT COLUMN CASING & MASTER JOINS (JOIN ONLY WHAT IS NEEDED):
@@ -137,15 +139,15 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
      * Zone (zm): "ZIVF_ZoneMaster_01_TR" ON TRIM(zm."P_ZONE") = TRIM(rm."zone_code") -> zm."NAME" AS zone_name ('NORTH','WEST','SOUTH','EAST','CENTRAL')
    - Product / Category (JOIN only when product/SKU/brand/category/construction/tyre type is asked):
      * SKU (sk): "ZIVR_SKUMaster_01_TR" ON TRIM(sk."MATNR") = TRIM(fact."SKU") -> sk."MAKTX", sk."BRAND", sk."TYRE_TYPE", sk."CONSTUCTION" (note spelling: CONSTUCTION; '2' or '5' = Radial, else Bias).
-     * Category (cat): "ZIVF_CategoryMaster_01_TR" ON TRIM(cat."CAT_CODE") = TRIM(sk."CAT_CODE") -> cat."REP_CAT".
-   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR". For multi-quarter or full-year queries, filter using da."FIN_YEAR" / da."QTR" ONLY—never add `ADD_DAYS(CURRENT_DATE, -90)` or `ADD_MONTHS(CURRENT_DATE, -3)` inside the fact subquery.
+     * Category (cat): "ZIVF_CategoryMaster_01_TR" ON TRIM(cat."CAT_CODE") = TRIM(sk."CAT_CODE") -> ALWAYS use cat."REP_CAT" (TBR, PCR, TBB, LCR, 2/3WHL, FARM, LCB, SCR, SCB, JB, ADV, CB; exclude non-tyre/blank: cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL') AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> '' AND TRIM(cat."REP_CAT") <> '0'). Never filter sk."TYRE_TYPE" = 'CAR' or cat."CAT_DESC".
+   - Date (da): "ZITR_DayAttribute_01_TR" ON fact."invoice_date" = da."Date_" -> da."REP_MONTH" ('YYYYMM', e.g. '202611'), da."FIN_YEAR", da."CAL_YEAR", da."QTR". Note: da."QTR" stores SINGLE-DIGIT STRINGS '1', '2', '3', '4' (NEVER 'Q1'..'Q4'!): '1'=Q1(Apr-Jun), '2'=Q2(Jul-Sep), '3'=Q3(Oct-Dec), '4'=Q4(Jan-Mar). For multi-quarter or "last 3 quarters" queries, filter using da."FIN_YEAR" + da."QTR" ONLY in ONE CTE using SUM(CASE WHEN da."QTR" = '1' ... END) (never split quarters into separate CTEs joined on `curr.quarter = prev.quarter`, and never add `ADD_DAYS(CURRENT_DATE, -90)` or `ADD_MONTHS(CURRENT_DATE, -3)` inside the fact subquery).
 
 4. METRICS & STRICT GRANULARITY:
    - Sales / Revenue / Turnover: STRICTLY SUM(fact."ndp_value") AS total_sales_value (NEVER use invoice_value unless user explicitly asks for "invoice value" / "gross value").
    - Quantity / Units: SUM(fact."Tyre_Quantity") AS total_tyre_quantity.
    - Volume: SUM(fact."volume") AS total_volume.
    - Percentage Change: ((curr - prior) / NULLIF(prior, 0)) * 100. NEVER use NULLIF(COALESCE(prior, 1), 0).
-   - MINIMAL JOINS & GROUP BY: Only join and GROUP BY the exact dimension requested. For "category-wise", ONLY GROUP BY cat."REP_CAT" (do NOT add SKU, MAKTX, BRAND, CONSTUCTION, or TYRE_TYPE). For a specific category + construction (e.g. "PCR radial"), filter UPPER(TRIM(cat."REP_CAT")) = 'PCR' AND TRIM(sk."CONSTUCTION") IN ('2', '5') without grouping by MAKTX/SKU unless asked.
+   - MINIMAL JOINS & GROUP BY: Only join and GROUP BY the exact dimension requested. For "category-wise", ONLY SELECT and GROUP BY cat."REP_CAT" (NEVER add cat."CAT_CODE", sk."CAT_CODE", SKU, MAKTX, BRAND, CONSTUCTION, or TYRE_TYPE — multiple CAT_CODEs like B1/H1/S1 map to '2/3WHL' and 51/61/71 map to 'FARM', so including CAT_CODE causes 3x3=9 duplicate rows on JOIN!). Also always exclude NULL/blank/non-tyre REP_CAT (`cat."CAT_CODE" NOT IN ('TR', 'NT', 'AL') AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> '' AND TRIM(cat."REP_CAT") <> '0'`). For a specific category + construction (e.g. "PCR radial"), filter UPPER(TRIM(cat."REP_CAT")) = 'PCR' AND TRIM(sk."CONSTUCTION") IN ('2', '5') without grouping by MAKTX/SKU unless asked.
    - CTE & ALIAS HYGIENE:
      * Pre-aggregate BOTH CTEs with GROUP BY at the exact same grain before joining.
      * NEVER join dealer CTEs on customer_name alone; ALWAYS join on LTRIM("dealer_code", '0').
