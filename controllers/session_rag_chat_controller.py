@@ -3362,14 +3362,21 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
                                         for br in branches:
                                             if re.match(r'^\s*UNION\s+ALL\s*$', br, flags=re.IGNORECASE):
                                                 fixed_branches.append(br)
-                                            elif re.search(r'\bSELECT\b', br, flags=re.IGNORECASE) and not re.search(r'"dealer_code"', br, flags=re.IGNORECASE):
+                                            elif (
+                                                re.search(r'\bSELECT\b', br, flags=re.IGNORECASE)
+                                                and not re.search(r'"dealer_code"', br, flags=re.IGNORECASE)
+                                                and not (
+                                                    re.match(r'^\s*SELECT\s+(?:DISTINCT\s+)?(?:COALESCE\s*\(\s*)?(?:MIN|MAX|COUNT|SUM|AVG)\s*\(', br, flags=re.IGNORECASE)
+                                                    and not re.search(r'\bGROUP\s+BY\b', br, flags=re.IGNORECASE)
+                                                )
+                                            ):
                                                 br = re.sub(r'\b(SELECT\s+(?:DISTINCT\s+)?)', r'\1"dealer_code", ', br, count=1, flags=re.IGNORECASE)
                                                 fixed_branches.append(br)
                                             else:
                                                 fixed_branches.append(br)
                                         return '(' + ''.join(fixed_branches) + m.group(2)
                                     run_query = re.sub(
-                                        r'\((\s*SELECT\b[\s\S]*?\bUNION\s+ALL\b[\s\S]*?)(\)\s*(?:AS\s+)?fact\b)',
+                                        r'\(((?:\s*--[^\n]*)*\s*SELECT\b[\s\S]*?\bUNION\s+ALL\b[\s\S]*?)(\)\s*(?:AS\s+)?fact\b)',
                                         _inject_dealer_code_in_fact_union,
                                         run_query,
                                         flags=re.IGNORECASE
