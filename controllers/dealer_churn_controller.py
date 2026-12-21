@@ -392,6 +392,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
                 COALESCE(s."ndp_value", 0) AS ndp_value
             FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
             WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" >= ADD_MONTHS(CURRENT_DATE, -17)
               AND s."invoice_date" < '{boundary_date}'
               AND {sales_where}
             UNION ALL
@@ -402,6 +403,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
                 COALESCE(s."ndp_value", 0) AS ndp_value
             FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" s
             WHERE s."invoice_date" IS NOT NULL
+              AND s."invoice_date" >= ADD_MONTHS(CURRENT_DATE, -17)
               AND s."invoice_date" >= '{boundary_date}'
               AND {sales_where}
         ),
@@ -425,10 +427,6 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             INNER JOIN DAY_ATTR da ON cs."invoice_date" = da."Date_"
             INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
                 ON LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
-            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm
-                ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
-            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm
-                ON LTRIM(TRIM(tm."REGIO"), '0') = LTRIM(TRIM(rm."region_code"), '0')
             WHERE cs."invoice_date" >= ADD_MONTHS(md.max_dt, -16)
               AND {cust_where}
             GROUP BY
