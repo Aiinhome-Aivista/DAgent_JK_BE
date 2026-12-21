@@ -425,16 +425,36 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             INNER JOIN DAY_ATTR da ON cs."invoice_date" = da."Date_"
             INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm
                 ON LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0') = LTRIM(TRIM(cm."KUNNR"), '0')
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm
+                ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm
+                ON LTRIM(TRIM(tm."REGIO"), '0') = LTRIM(TRIM(rm."region_code"), '0')
             WHERE cs."invoice_date" >= ADD_MONTHS(md.max_dt, -16)
               AND {cust_where}
             GROUP BY
                 LTRIM(TRIM(TO_VARCHAR(cs."dealer_code")), '0'),
                 COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), TRIM(TO_VARCHAR(cs."dealer_code"))),
                 cs.country
+        ),
+        DEALER_GEO AS (
+            SELECT
+                da.*,
+                COALESCE(NULLIF(TRIM(tm."NAME"), ''), 'Unknown') AS territory_name,
+                COALESCE(NULLIF(TRIM(rm."region_name"), ''), 'Unknown') AS region_name
+            FROM DEALER_AGG da
+            LEFT JOIN (
+                SELECT LTRIM(TRIM("KUNNR"), '0') AS kl, MAX(TRIM("BZIRK")) AS bzirk
+                FROM "{schema}"."ZIVF_CustomerMaster_01_MD"
+                GROUP BY LTRIM(TRIM("KUNNR"), '0')
+            ) cmg ON da.dealer_code = cmg.kl
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmg.bzirk = TRIM(tm."BZIRK")
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON LTRIM(TRIM(tm."REGIO"), '0') = LTRIM(TRIM(rm."region_code"), '0')
         )
         SELECT
             dealer_code AS "Dealer Code",
             dealer_name AS "Dealer Name",
+            territory_name AS "Territory Name",
+            region_name AS "Region Name",
             country AS "Country",
             CASE
                 WHEN last_3m <= 0 AND (prev_3m > 0 OR ly_3m > 0 OR prior_active_months >= 2) THEN 'Churned / Lost'
@@ -450,7 +470,7 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             ROUND(last_3m, 2) AS "Last 3M (INR)",
             CASE WHEN prev_3m > 0 THEN ROUND((last_3m - prev_3m) / prev_3m * 100, 1) ELSE (CASE WHEN last_3m > 0 THEN 100.0 ELSE 0.0 END) END AS "Change %",
             ROUND(last_3m - GREATEST(prev_3m, ly_3m), 2) AS "Loss / Gain (INR)"
-        FROM DEALER_AGG
+        FROM DEALER_GEO
         WHERE GREATEST(prev_3m, ly_3m) > 0 OR last_3m > 0
         ORDER BY "Loss / Gain (INR)" ASC
     """.strip()
