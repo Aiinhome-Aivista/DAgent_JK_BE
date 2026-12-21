@@ -3064,6 +3064,12 @@ def export_query_csv_controller(get_db_connection):
         csv_content = "\ufeff" + output.getvalue()
         output.close()
 
+        try:
+            from utils.csv_cache import cache_csv_content
+            cache_csv_content(session_id, sql_query, csv_content, len(rows))
+        except Exception as _cache_store_err:
+            print(f"[CSV Cache] store error: {_cache_store_err}", flush=True)
+
         print(f"[CSV Export] Streamed {len(rows)} rows with exact columns: {cols} as '{safe_filename}'", flush=True)
 
 

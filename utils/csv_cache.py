@@ -19,6 +19,26 @@ def _make_key(session_id: str, sql_query: str) -> str:
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
+def cache_csv_content(session_id: str, sql_query: str, csv_content: str, row_count: int = 0) -> None:
+    """Store an already-formatted CSV string in cache for 3 days."""
+    if not sql_query or not csv_content:
+        return
+    try:
+        key = _make_key(session_id, sql_query)
+        now = time.time()
+        with _CSV_CACHE_LOCK:
+            expired = [k for k, v in _CSV_CACHE.items() if now - v["ts"] > _CSV_CACHE_TTL]
+            for k in expired:
+                _CSV_CACHE.pop(k, None)
+            if len(_CSV_CACHE) >= _CSV_CACHE_MAX:
+                oldest = min(_CSV_CACHE.items(), key=lambda item: item[1]["ts"])[0]
+                _CSV_CACHE.pop(oldest, None)
+            _CSV_CACHE[key] = {"csv": csv_content, "ts": now, "rows": row_count}
+        print(f"[CSV Cache] Cached {row_count} rows (key={key[:8]})", flush=True)
+    except Exception as e:
+        print(f"[CSV Cache] Store error: {e}", flush=True)
+
+
 def cache_csv_rows(session_id: str, sql_query: str, rows: list) -> None:
     """Serialize SQL result dicts into UTF-8 BOM CSV and cache for 30 minutes."""
     if not sql_query or not rows or not isinstance(rows, list):
