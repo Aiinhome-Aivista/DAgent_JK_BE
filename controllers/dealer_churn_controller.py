@@ -376,6 +376,36 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
         sub = sub.sort_values("impact", ascending=asc).head(40)
         priority_list.extend(sub.to_dict(orient="records"))
 
+    if priority_list:
+        try:
+            _dcodes = list({str(d.get("dealer_code") or "").strip().lstrip("0") for d in priority_list if d.get("dealer_code")})
+            _geo_map = {}
+            for _i in range(0, len(_dcodes), 500):
+                _batch = [c for c in _dcodes[_i:_i + 500] if c]
+                if not _batch:
+                    continue
+                _in_c = ", ".join(f"'{c.replace(chr(39), '')}'" for c in _batch)
+                _gsql = (
+                    f'SELECT LTRIM(TRIM(cm."KUNNR"), \'0\') AS k, '
+                    f'COALESCE(NULLIF(TRIM(MAX(tm."NAME")), \'\'), \'Unknown\') AS t, '
+                    f'COALESCE(NULLIF(TRIM(MAX(rm."region_name")), \'\'), \'Unknown\') AS r '
+                    f'FROM "{schema}"."ZIVF_CustomerMaster_01_MD" cm '
+                    f'LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON TRIM(cm."BZIRK") = TRIM(tm."BZIRK") '
+                    f'LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON LTRIM(TRIM(tm."REGIO"), \'0\') = LTRIM(TRIM(rm."region_code"), \'0\') '
+                    f'WHERE LTRIM(TRIM(cm."KUNNR"), \'0\') IN ({_in_c}) '
+                    f'GROUP BY LTRIM(TRIM(cm."KUNNR"), \'0\')'
+                )
+                cursor.execute(_gsql)
+                for _gr in cursor.fetchall():
+                    _geo_map[str(_gr[0]).strip()] = (str(_gr[1] or "Unknown"), str(_gr[2] or "Unknown"))
+            for _d in priority_list:
+                _k = str(_d.get("dealer_code") or "").strip().lstrip("0")
+                _t, _r = _geo_map.get(_k, ("Unknown", "Unknown"))
+                _d["territory_name"] = _t
+                _d["region_name"] = _r
+        except Exception as _ge:
+            print(f"[Dealer Churn] Priority geo enrichment note: {_ge}", flush=True)
+
     last_3m_ym = [m.replace("-", "") for m in last_3m]
     prev_3m_ym = [m.replace("-", "") for m in prev_3m]
     ly_3m_ym = [m.replace("-", "") for m in last_yr_3m]
@@ -457,16 +487,16 @@ def _compute_dealer_churn_hana(cursor, schema: str, zone=None, region=None, stat
             CASE
                 WHEN last_3m <= 0 AND (prev_3m > 0 OR ly_3m > 0 OR prior_active_months >= 2) THEN 'Churned / Lost'
                 WHEN prev_3m <= 0 AND last_3m > 0 AND prior_active_months >= 1 THEN 'Reactivated (On-Off)'
-                WHEN (prev_3m > 0 AND ((last_3m - prev_3m) / prev_3m) <= -0.25)
-                  OR (ly_3m > 0 AND ((last_3m - ly_3m) / ly_3m) <= -0.25 AND last_3m < prev_3m) THEN 'At-Risk (Dropping)'
-                WHEN prev_3m > 0 AND ((last_3m - prev_3m) / prev_3m) < -0.05 AND ((last_3m - prev_3m) / prev_3m) > -0.25 THEN 'Gradually Declining'
+                WHEN (prev_3m > 0 AND ((last_3m - prev_3m) / NULLIF(prev_3m, 0)) <= -0.25)
+                  OR (ly_3m > 0 AND ((last_3m - ly_3m) / NULLIF(ly_3m, 0)) <= -0.25 AND last_3m < prev_3m) THEN 'At-Risk (Dropping)'
+                WHEN prev_3m > 0 AND ((last_3m - prev_3m) / NULLIF(prev_3m, 0)) < -0.05 AND ((last_3m - prev_3m) / NULLIF(prev_3m, 0)) > -0.25 THEN 'Gradually Declining'
                 WHEN (prev_3m > 0 AND last_3m > prev_3m * 1.10) OR (prev_3m = 0 AND last_3m > 0) THEN 'Growing / Improving'
                 ELSE 'Stable / Healthy'
             END AS "Behaviour Status",
             ROUND(ly_3m, 2) AS "Last Yr 3M (INR)",
             ROUND(prev_3m, 2) AS "Prev 3M (INR)",
             ROUND(last_3m, 2) AS "Last 3M (INR)",
-            CASE WHEN prev_3m > 0 THEN ROUND((last_3m - prev_3m) / prev_3m * 100, 1) ELSE (CASE WHEN last_3m > 0 THEN 100.0 ELSE 0.0 END) END AS "Change %",
+            CASE WHEN prev_3m > 0 THEN ROUND((last_3m - prev_3m) / NULLIF(prev_3m, 0) * 100, 1) ELSE (CASE WHEN last_3m > 0 THEN 100.0 ELSE 0.0 END) END AS "Change %",
             ROUND(last_3m - GREATEST(prev_3m, ly_3m), 2) AS "Loss / Gain (INR)"
         FROM DEALER_GEO
         WHERE GREATEST(prev_3m, ly_3m) > 0 OR last_3m > 0
@@ -760,15 +790,15 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
 
     lines.extend([
         "",
-        "| Dealer | Country | Behaviour Status | Last Yr 3M | Prev 3M | Last 3M | Chg % | Loss / Gain | Action |",
-        "| :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+        "| Dealer | Territory Name | Region Name | Country | Behaviour Status | Last Yr 3M | Prev 3M | Last 3M | Chg % | Loss / Gain | Action |",
+        "| :--- | :--- | :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
     ])
 
     for d in filtered:
         pct = d.get("pct_vs_p3", 0)
         pct_str = f"+{pct}%" if pct > 0 else f"{pct}%"
         lines.append(
-            f"| {d.get('dealer_name', '')} | {d.get('country', '')} | {d.get('status', '')} | "
+            f"| {d.get('dealer_name', '')} | {d.get('territory_name', 'Unknown')} | {d.get('region_name', 'Unknown')} | {d.get('country', '')} | {d.get('status', '')} | "
             f"{_fmt_inr(d.get('ly_3m', 0))} | {_fmt_inr(d.get('prev_3m', 0))} | {_fmt_inr(d.get('last_3m', 0))} | "
             f"{pct_str} | {_fmt_inr(d.get('impact', 0))} | {d.get('action', '')} |"
         )
