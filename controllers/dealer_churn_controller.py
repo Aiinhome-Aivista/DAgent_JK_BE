@@ -784,25 +784,4 @@ def answer_customer_churn_chat(get_db_connection, session_id: str, user_id=None,
         "session_id": effective_session,
     }
 
-    try:
-        from utils.csv_cache import cache_csv_rows
-        export_rows = [d for d in dealers if not target_segment or d.get("status") == target_segment]
-        csv_rows = [
-            {
-                "Dealer Code": d.get("dealer_code", ""),
-                "Dealer Name": d.get("dealer_name", ""),
-                "Country": d.get("country", ""),
-                "Behaviour Status": d.get("status", ""),
-                "Last Yr 3M (INR)": d.get("ly_3m", 0),
-                "Prev 3M (INR)": d.get("prev_3m", 0),
-                "Last 3M (INR)": d.get("last_3m", 0),
-                "Change %": d.get("pct_vs_p3", 0),
-                "Loss / Gain (INR)": d.get("impact", 0),
-            }
-            for d in export_rows
-        ]
-        cache_csv_rows(effective_session, export_sql, csv_rows)
-    except Exception as _churn_cache_err:
-        print(f"[CSV Cache] churn cache error: {_churn_cache_err}", flush=True)
-
     return "\n".join(lines), follow_ups, export_sql, [csv_vis]
