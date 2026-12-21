@@ -2912,6 +2912,24 @@ def export_query_csv_controller(get_db_connection):
 
         safe_filename = re.sub(r'[^a-zA-Z0-9_.-]+', '_', filename)
 
+        try:
+            from utils.csv_cache import get_cached_csv
+            cached_csv = get_cached_csv(session_id, sql_query)
+            if cached_csv is not None:
+                return Response(
+                    cached_csv,
+                    mimetype="text/csv",
+                    headers={
+                        "Content-Disposition": f"attachment; filename={safe_filename}",
+                        "Content-Type": "text/csv; charset=utf-8",
+                        "Access-Control-Allow-Origin": "*",
+                        "Access-Control-Allow-Methods": "POST, OPTIONS",
+                        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With, Accept, user-id, user_id, *",
+                    }
+                )
+        except Exception as _cache_err:
+            print(f"[CSV Cache] lookup error: {_cache_err}", flush=True)
+
 
 
         conn = get_db_connection()

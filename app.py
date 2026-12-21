@@ -2376,6 +2376,14 @@ try:
 except Exception as _sched_err:
     print(f"[App] Scheduler init note: {_sched_err}", flush=True)
 
+# --- Pre-warm RAG Embedding Model in Background ---
+try:
+    import threading as _th
+    from controllers.session_rag_chat_controller import _get_embed_model
+    _th.Thread(target=_get_embed_model, daemon=True).start()
+except Exception as _emb_err:
+    print(f"[App] Embed pre-warm note: {_emb_err}", flush=True)
+
 # --- User Authorization: Bulk Excel Import & Template Download Routes ---
 from controllers.user_import_controller import import_users_excel, download_user_template
 

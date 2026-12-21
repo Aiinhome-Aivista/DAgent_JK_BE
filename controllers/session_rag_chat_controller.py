@@ -2874,7 +2874,11 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
         current_ymonth = now_dt.strftime("%Y%m")
         current_month_name = now_dt.strftime("%B %Y")
 
-        sql_user = f"Schemas available:\n{schema_context}\n\nOriginal Question: {question}\n\nCanonical Query (Structured Intent):\n{canonical_query_str}"
+        schema_only_context = "\n".join(
+            c["text"] for c in all_chunks
+            if c["kind"] == "schema" and c.get("table") != "BUSINESS_RULES"
+        ) or schema_context
+        sql_user = f"Schemas available:\n{schema_only_context}\n\nOriginal Question: {question}\n\nCanonical Query (Structured Intent):\n{canonical_query_str}"
         if "SAP_S4" in schema_context or "ZPVF_" in schema_context:
             sql_user += (
                 f"\n\nCRITICAL SAP SALES FACT & MASTER DATA RULES (Datasphere Zsales_test Official Benchmark Specification):\n"
@@ -4641,6 +4645,11 @@ def session_rag_chat_controller(get_connection_func, status_callback=None):
     if total_sql_count > _conf_th:
         is_csv_export = True
         csv_filename = generate_relevant_filename(question)
+        try:
+            from utils.csv_cache import cache_csv_rows
+            cache_csv_rows(session_id, sql_query, sql_results)
+        except Exception as _csv_cache_err:
+            print(f"[CSV Cache] hook error: {_csv_cache_err}", flush=True)
         # Suppress all in-chat charts/tables when exceeding threshold - only show clean CSV export
         csv_vis = {
             "type": "csv_export",
