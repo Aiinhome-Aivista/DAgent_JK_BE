@@ -768,7 +768,11 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         print(f"Error fetching KPIs: {e}")
 
     chart_data_1 = {}
-    current_year_num = datetime.datetime.now().year
+    now_dt = datetime.datetime.now()
+    current_year_num = now_dt.year
+    current_fy_year_num = now_dt.year if now_dt.month >= 4 else now_dt.year - 1
+    current_month_num = now_dt.month
+    current_month_label = now_dt.strftime("%b %Y").upper()
     # Chart 1: Year-wise Sales Comparison (Current Year Only)
     try:
         print(f"[PDF Generation] Fetching Chart 1 data (Year {current_year_num} only)...", flush=True)
@@ -899,7 +903,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             res_json = extract_response(get_sales_by_account_category_controller(get_db_connection))
             chart_data_5_acc = res_json.get("data", [])
 
-        cat_url = f"{get_url}&year={current_year_num}" if "?" in get_url else f"{get_url}?year={current_year_num}"
+        cat_url = f"{get_url}&year={current_fy_year_num}&month={current_month_num}" if "?" in get_url else f"{get_url}?year={current_fy_year_num}&month={current_month_num}"
         with app.test_request_context(cat_url, method="GET"):
             res_json_cat = extract_response(get_category_sales_controller(get_db_connection))
             chart_data_5_cat = res_json_cat.get("data", [])
@@ -1075,7 +1079,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             t_list = []
             b_list = []
             try:
-                tb_payload = {"session_id": session_id, "dimension": dim_k, "days": 2}
+                tb_payload = {"session_id": session_id, "dimension": dim_k, "period": "month"}
                 with app.test_request_context(method="POST", json=tb_payload):
                     tb_res = extract_response(get_top_bottom_performance_controller(get_db_connection))
                     if tb_res.get("status") == "success":
@@ -1109,6 +1113,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
     img2_path = os.path.join(temp_dir, f"chart2_{timestamp}.png")
     img3_path = os.path.join(temp_dir, f"chart3_{timestamp}.png")
     img4_path = os.path.join(temp_dir, f"chart4_{timestamp}.png")
+    img5_cat_path = os.path.join(temp_dir, f"chart5_cat_{timestamp}.png")
     img_tb_path = os.path.join(temp_dir, f"chart_tb_{timestamp}.png")
     # img7_path, img8_path commented out as Overdue / Exposure are disabled
     
@@ -1301,6 +1306,86 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         plt.savefig(img4_path, dpi=160)
         plt.close()
 
+    # Chart 5: Category Sales (Current Month - Value (Cr) Bar + Qty (Nos) Line + Ach % Line) matching UI
+    if chart_data_5_cat:
+        cat_labels = []
+        cat_vals_cr = []
+        cat_qtys = []
+        cat_achs = []
+        for item in chart_data_5_cat:
+            if not isinstance(item, dict):
+                continue
+            cname = str(item.get("category") or item.get("category_name") or "").strip()
+            if not cname:
+                continue
+            cval = float(item.get("total_sales_cr") if item.get("total_sales_cr") is not None else item.get("sales", 0) or 0)
+            cqty = float(item.get("total_tyre_quantity") or 0)
+            cach = float(item.get("val_ach_pct") or 0)
+            cat_labels.append(cname)
+            cat_vals_cr.append(cval)
+            cat_qtys.append(cqty)
+            cat_achs.append(cach)
+
+        if cat_labels:
+            fig, ax1 = plt.subplots(figsize=(11.5, 4.6))
+            x_cat = np.arange(len(cat_labels))
+            max_cr = max(cat_vals_cr) if cat_vals_cr else 1.0
+            max_qty = max(cat_qtys) if cat_qtys else 1.0
+            max_ach = max(cat_achs) if cat_achs else 100.0
+            y1_top = max(max_cr * 1.22, 1.0)
+            y2_top = max(118.0, max_ach * 1.20)
+
+            bars_cat = ax1.bar(x_cat, cat_vals_cr, width=0.52, color='#0284C7', label='Value (Cr)', zorder=2)
+            ax1.set_ylim(0, y1_top)
+            ax1.set_ylabel('Value (Cr)', color='#0284C7', fontsize=9.5, fontweight='bold')
+            ax1.tick_params(axis='y', colors='#0284C7')
+            ax1.set_xticks(x_cat)
+            ax1.set_xticklabels(cat_labels, rotation=25, ha='right', fontsize=8.5, fontweight='bold', color='#475569')
+            ax1.grid(axis='y', linestyle='--', alpha=0.35, zorder=0)
+            ax1.spines['top'].set_visible(False)
+
+            for bar, v in zip(bars_cat, cat_vals_cr):
+                lbl_txt = f"{v:.2f}" if v < 100 else (f"{v:.1f}" if v % 1 else f"{int(v)}")
+                if v >= y1_top * 0.12:
+                    ax1.text(bar.get_x() + bar.get_width() / 2.0, min(v * 0.12 + 2, v * 0.45), lbl_txt,
+                             ha='center', va='bottom', fontsize=8, fontweight='bold', color='white', zorder=4)
+                else:
+                    ax1.text(bar.get_x() + bar.get_width() / 2.0, v + y1_top * 0.02, lbl_txt,
+                             ha='center', va='bottom', fontsize=8, fontweight='bold', color='#0284C7', zorder=4)
+
+            # Scale Qty (Nos) onto ax1 cleanly just like UI hidden axis
+            qty_scaled = [(q / max_qty) * (max_cr * 0.92) if max_qty > 0 else 0.0 for q in cat_qtys]
+            ax1.plot(x_cat, qty_scaled, marker='o', markersize=5.5, markerfacecolor='#F59E0B', markeredgecolor='white',
+                     markeredgewidth=1.2, color='#F59E0B', linewidth=2.0, label='Qty (Nos)', zorder=4)
+            for xi, q_raw, q_plot in zip(x_cat, cat_qtys, qty_scaled):
+                ax1.annotate(f"{int(round(q_raw)):,}", xy=(xi, q_plot), xytext=(0, 7),
+                             textcoords="offset points", ha='center', va='bottom',
+                             fontsize=7.8, fontweight='bold', color='#D97706', zorder=5)
+
+            # Secondary axis for Ach %
+            ax2 = ax1.twinx()
+            ax2.plot(x_cat, cat_achs, marker='o', markersize=5.5, markerfacecolor='#65A30D', markeredgecolor='white',
+                     markeredgewidth=1.2, color='#84CC16', linewidth=2.0, label='Ach %', zorder=5)
+            ax2.set_ylim(0, y2_top)
+            ax2.set_ylabel('Ach %', color='#65A30D', fontsize=9.5, fontweight='bold')
+            ax2.tick_params(axis='y', colors='#65A30D')
+            ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _: f"{int(round(y))}%"))
+            ax2.spines['top'].set_visible(False)
+
+            for xi, a_val in zip(x_cat, cat_achs):
+                ax2.annotate(f"{a_val:.2f}%", xy=(xi, a_val), xytext=(0, 7),
+                             textcoords="offset points", ha='center', va='bottom',
+                             fontsize=7.8, fontweight='bold', color='#4D7C0F', zorder=6)
+
+            lines1, lbls1 = ax1.get_legend_handles_labels()
+            lines2, lbls2 = ax2.get_legend_handles_labels()
+            ax1.legend(lines1 + lines2, lbls1 + lbls2, loc='upper center', bbox_to_anchor=(0.5, 1.12),
+                       ncol=3, frameon=True, facecolor='#F8FAFC', edgecolor='#CBD5E1', fontsize=9.5, columnspacing=2)
+
+            plt.tight_layout()
+            plt.savefig(img5_cat_path, dpi=160)
+            plt.close()
+
     # Charts for Toppers & Draggers (2 Days Performance) across all 5 dimensions
     # Sequence: Customers -> Tyres -> Territories -> Regions -> Materials
     tb_img_paths = {}
@@ -1354,7 +1439,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             
             bars_top = ax_top.barh(top_names, top_plot_vals, color=top_colors[:len(top_names)], height=0.55)
             ax_top.bar_label(bars_top, labels=[top_cfg["fmt"](v) for v in top_plot_vals], padding=4, fontsize=8.5, fontweight='bold', color='#0369A1')
-            ax_top.set_title(f'Top 10 {dim_t} (Last 2 Days)', fontsize=11, fontweight='bold', color='#0F172A', pad=10)
+            ax_top.set_title(f'Top 10 {dim_t} ({current_month_label})', fontsize=11, fontweight='bold', color='#0F172A', pad=10)
             ax_top.set_xlabel(top_cfg["axis_label"], fontsize=9, fontweight='bold', color='#1E293B')
             ax_top.set_ylabel(f'{ent_l} Name', fontsize=9, fontweight='bold', color='#1E293B')
             ax_top.spines['top'].set_visible(False)
@@ -1370,13 +1455,19 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             
             bars_bot = ax_bot.barh(bot_names, bot_plot_vals, color=bot_colors[:len(bot_names)], height=0.55)
             ax_bot.bar_label(bars_bot, labels=[bot_cfg["fmt"](v) for v in bot_plot_vals], padding=4, fontsize=8, fontweight='bold', color='#B45309')
-            ax_bot.set_title(f'Worst 10 {dim_t} (Last 2 Days)', fontsize=11, fontweight='bold', color='#0F172A', pad=10)
+            ax_bot.set_title(f'Worst 10 {dim_t} ({current_month_label})', fontsize=11, fontweight='bold', color='#0F172A', pad=10)
             ax_bot.set_xlabel(bot_cfg["axis_label"], fontsize=9, fontweight='bold', color='#1E293B')
             ax_bot.set_ylabel(f'{ent_l} Name', fontsize=9, fontweight='bold', color='#1E293B')
             ax_bot.spines['top'].set_visible(False)
             ax_bot.spines['right'].set_visible(False)
-            if bot_plot_vals and max(bot_plot_vals) > 0:
-                ax_bot.set_xlim(0, max(bot_plot_vals) * 1.25)
+            if bot_plot_vals:
+                b_min, b_max = min(bot_plot_vals), max(bot_plot_vals)
+                if b_min < 0 and b_max <= 0:
+                    ax_bot.set_xlim(b_min * 1.28, 0)
+                elif b_min < 0 and b_max > 0:
+                    ax_bot.set_xlim(b_min * 1.25, b_max * 1.25)
+                elif b_max > 0:
+                    ax_bot.set_xlim(0, b_max * 1.25)
 
             plt.tight_layout()
             dim_img_path = os.path.join(temp_dir, f"chart_tb_{dim_k}_{timestamp}.png")
@@ -1568,13 +1659,14 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         for dim_k, dim_t, ent_l in tb_dims_sequence:
             dim_img = tb_img_paths.get(dim_k)
             if dim_img and os.path.exists(dim_img):
-                place_chart_section(f"TOPPERS & DRAGGERS - {dim_t} (LAST 2 DAYS)", dim_img, approx_h=76)
+                place_chart_section(f"TOPPERS & DRAGGERS - {dim_t} ({current_month_label})", dim_img, approx_h=76)
 
-    # 7. Category Sales & Actual Sales by Account Category (Cr) - Report ID '4' (Placed at the very end as requested)
-    # Rendered as clean, compact cards matching Engagement Zone UI (Screenshots 3 & 4)
+    # 7. Category Sales (Current Month Combo Chart matching UI) & Actual Sales by Account Category (Cr) - Report ID '4'
     if '4' in report_ids and (chart_data_5_cat or chart_data_5_acc):
-        if chart_data_5_cat:
-            draw_category_sales_cards(pdf, f"Category Sales ({current_year_num})", chart_data_5_cat)
+        if os.path.exists(img5_cat_path):
+            place_chart_section(f"Category Sales ({current_month_label})", img5_cat_path, approx_h=85)
+        elif chart_data_5_cat:
+            draw_category_sales_cards(pdf, f"Category Sales ({current_month_label})", chart_data_5_cat)
         if chart_data_5_acc:
             draw_account_category_cards(pdf, f"Actual Sales by Account Category (Cr) - {current_year_num}", chart_data_5_acc)
 
@@ -1593,6 +1685,8 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         os.remove(img2_path)
         os.remove(img3_path)
         os.remove(img4_path)
+        if os.path.exists(img5_cat_path):
+            os.remove(img5_cat_path)
         for p in tb_img_paths.values():
             if os.path.exists(p):
                 os.remove(p)
