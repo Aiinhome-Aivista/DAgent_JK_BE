@@ -229,94 +229,114 @@ def save_account_category_sales_to_table(mysql_conn, session_id, zone, data_list
 
 
 def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None):
+    import json, os, tempfile
+    from datetime import datetime as _dt
     from helper.sap_connection import sanitize_and_execute_hana, detect_sales_dates, get_rolling_sales_boundary
     from helper.sales_filter_helper import (
         get_rep_year_bounds,
         get_common_sales_where_clause,
         get_common_customer_filter,
+        list_rep_months,
     )
     det_year, _, _ = detect_sales_dates(cursor, schema)
     curr_year = det_year or datetime.now().year
     rep_s, rep_e = get_rep_year_bounds(cursor, schema, curr_year)
     start_year_date = rep_s or f"{curr_year}-01-01"
-    end_year_cond = f"AND \"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
-    end_year_cond_cs = f"AND cs_raw.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')" if rep_e else ""
+    end_year_date = rep_e or _dt.now().strftime("%Y-%m-%d")
     boundary_date = get_rolling_sales_boundary(cursor, schema)
 
     hist_filter = get_common_sales_where_clause("s", include_land1=True)
     curr_filter = get_common_sales_where_clause("cs_raw", include_land1=True)
     cust_filter = get_common_customer_filter("cm")
 
-    hana_sql = f"""
-    WITH master_cats AS (
-        SELECT DISTINCT UPPER(TRIM("CH_TYPE")) AS title
-        FROM "{schema}"."ZIVF_CustomerMaster_01_MD"
-        WHERE "CH_TYPE" IS NOT NULL
-          AND TRIM("CH_TYPE") <> ''
-          AND {get_common_customer_filter("")}
-    ),
-    filtered_data AS (
-        SELECT
-            UPPER(TRIM(cm.CH_TYPE)) AS title,
-            COALESCE(cs.NDP_VALUE, 0) AS invoice_value
-        FROM (
-            SELECT s."DEALER_CODE", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
-            FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
-            WHERE {hist_filter}
-              AND s."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
-              {end_year_cond}
-              AND s."invoice_date" < '{boundary_date}'
-            GROUP BY s."DEALER_CODE"
-            UNION ALL
-            SELECT cs_raw."DEALER_CODE", SUM(COALESCE(cs_raw."NDP_VALUE", 0)) AS "NDP_VALUE"
-            FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs_raw
-            WHERE {curr_filter}
-              AND cs_raw."invoice_date" >= TO_DATE('{start_year_date}', 'YYYY-MM-DD')
-              {end_year_cond_cs}
-              AND cs_raw."invoice_date" >= '{boundary_date}'
-            GROUP BY cs_raw."DEALER_CODE"
-        ) cs
-        INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm ON (
-            LTRIM(TRIM(TO_VARCHAR(cs.DEALER_CODE)), '0') = LTRIM(TRIM(TO_VARCHAR(cm.KUNNR)), '0')
-        )
-        LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(cm.BZIRK) = TRIM(tm.BZIRK))
-        LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(tm.REGIO) = TRIM(rm.region_code))
-        LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON (zm.P_ZONE = COALESCE(NULLIF(TRIM(rm.zone_code), ''), NULLIF(TRIM(tm.P_ZONE), '')))
-        WHERE cm.CH_TYPE IS NOT NULL
-          AND TRIM(cm.CH_TYPE) <> ''
-          AND {cust_filter}
-          AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
-               OR zm.NAME = ? OR zm.P_ZONE = ?
-               OR UPPER(TRIM(zm.NAME)) = UPPER(TRIM(?)) OR UPPER(TRIM(zm.P_ZONE)) = UPPER(TRIM(?)))
-          AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
-               OR rm."region_name" = ? OR rm."region_code" = ?
-               OR UPPER(TRIM(rm."region_name")) = UPPER(TRIM(?)) OR UPPER(TRIM(rm."region_code")) = UPPER(TRIM(?))
-               OR tm."REGIO" = ? OR UPPER(TRIM(tm."REGIO")) = UPPER(TRIM(?)))
-    ),
-    cat_sales AS (
-        SELECT
-            title,
-            ROUND(SUM(invoice_value) / 10000000, 2) AS "valCr"
-        FROM filtered_data
-        GROUP BY title
-        HAVING SUM(invoice_value) > 0
-    )
-    SELECT
-        m.title AS "title",
-        s."valCr" AS "valCr",
-        '₹' || TO_VARCHAR(s."valCr") || ' Cr' AS "value"
-    FROM master_cats m
-    INNER JOIN cat_sales s ON (m.title = s.title)
-    WHERE s."valCr" > 0
-    ORDER BY "valCr" DESC, m.title ASC
-    """
+    rep_months = list_rep_months(cursor, schema, start_year_date, end_year_date)
+    if not rep_months:
+        rep_months = [(start_year_date[:7].replace("-", ""), start_year_date, end_year_date, curr_year)]
+
+    cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
+    curr_rm_code = str(rep_months[-1][0]).strip()
+    prev_rm_code = str(rep_months[-2][0]).strip() if (len(rep_months) >= 2 and _dt.now().day <= 3) else ""
+    safe_z = str(zone or "ALL").strip().replace(" ", "_")
+    safe_r = str(region or "ALL").strip().replace(" ", "_")
+
+    cat_totals = {}
     params = (
         zone, zone, zone, zone, zone, zone, zone, zone,
         region, region, region, region, region, region, region, region, region, region
     )
-    sanitize_and_execute_hana(cursor, schema, hana_sql, params)
-    cols = [d[0] for d in cursor.description]
-    return [dict(zip(cols, r)) for r in cursor.fetchall()]
+
+    for rm_code, rm_s, rm_e, _ in rep_months:
+        rm_str = str(rm_code).strip()
+        is_closed_rm = rm_str and rm_str != curr_rm_code and rm_str != prev_rm_code
+        cache_file = os.path.join(cache_dir, f"acct_cat_v1_{schema}_{safe_z}_{safe_r}_{rm_str}.json")
+        rm_rows = None
+        if is_closed_rm and os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as cf:
+                    rm_rows = json.load(cf)
+            except Exception:
+                rm_rows = None
+        if rm_rows is None:
+            rm_sql = f"""
+            SELECT
+                UPPER(TRIM(cm.CH_TYPE)) AS "title",
+                SUM(COALESCE(cs.NDP_VALUE, 0)) AS "raw_ndp"
+            FROM (
+                SELECT s."DEALER_CODE", SUM(COALESCE(s."NDP_VALUE", 0)) AS "NDP_VALUE"
+                FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                WHERE {hist_filter}
+                  AND s."invoice_date" >= TO_DATE('{rm_s}', 'YYYY-MM-DD')
+                  AND s."invoice_date" <= TO_DATE('{rm_e}', 'YYYY-MM-DD')
+                  AND s."invoice_date" < '{boundary_date}'
+                GROUP BY s."DEALER_CODE"
+                UNION ALL
+                SELECT cs_raw."DEALER_CODE", SUM(COALESCE(cs_raw."NDP_VALUE", 0)) AS "NDP_VALUE"
+                FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs_raw
+                WHERE {curr_filter}
+                  AND cs_raw."invoice_date" >= TO_DATE('{rm_s}', 'YYYY-MM-DD')
+                  AND cs_raw."invoice_date" <= TO_DATE('{rm_e}', 'YYYY-MM-DD')
+                  AND cs_raw."invoice_date" >= '{boundary_date}'
+                GROUP BY cs_raw."DEALER_CODE"
+            ) cs
+            INNER JOIN "{schema}"."ZIVF_CustomerMaster_01_MD" cm ON (
+                LTRIM(TRIM(TO_VARCHAR(cs.DEALER_CODE)), '0') = LTRIM(TRIM(TO_VARCHAR(cm.KUNNR)), '0')
+            )
+            LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON (TRIM(cm.BZIRK) = TRIM(tm.BZIRK))
+            LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON (TRIM(tm.REGIO) = TRIM(rm.region_code))
+            LEFT JOIN "{schema}"."ZIVF_ZoneMaster_01_TR" zm ON (zm.P_ZONE = COALESCE(NULLIF(TRIM(rm.zone_code), ''), NULLIF(TRIM(tm.P_ZONE), '')))
+            WHERE cm.CH_TYPE IS NOT NULL
+              AND TRIM(cm.CH_TYPE) <> ''
+              AND {cust_filter}
+              AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
+                   OR zm.NAME = ? OR zm.P_ZONE = ?
+                   OR UPPER(TRIM(zm.NAME)) = UPPER(TRIM(?)) OR UPPER(TRIM(zm.P_ZONE)) = UPPER(TRIM(?)))
+              AND (? IS NULL OR ? = '' OR ? = 'null' OR ? = 'All'
+                   OR rm."region_name" = ? OR rm."region_code" = ?
+                   OR UPPER(TRIM(rm."region_name")) = UPPER(TRIM(?)) OR UPPER(TRIM(rm."region_code")) = UPPER(TRIM(?))
+                   OR tm."REGIO" = ? OR UPPER(TRIM(tm."REGIO")) = UPPER(TRIM(?)))
+            GROUP BY UPPER(TRIM(cm.CH_TYPE))
+            """
+            sanitize_and_execute_hana(cursor, schema, rm_sql, params)
+            rm_rows = [[str(r[0]), float(r[1] or 0.0)] for r in cursor.fetchall() if r and r[0]]
+            if is_closed_rm and rm_rows:
+                try:
+                    os.makedirs(cache_dir, exist_ok=True)
+                    with open(cache_file, "w", encoding="utf-8") as cf:
+                        json.dump(rm_rows, cf)
+                except Exception:
+                    pass
+        for t_name, r_ndp in rm_rows:
+            cat_totals[t_name] = cat_totals.get(t_name, 0.0) + float(r_ndp or 0.0)
+
+    out = []
+    for t_name, raw_sum in cat_totals.items():
+        if raw_sum <= 0:
+            continue
+        val_cr = round(raw_sum / 10000000.0, 2)
+        if val_cr > 0:
+            out.append({"title": t_name, "valCr": val_cr, "value": f"₹{val_cr} Cr"})
+    out.sort(key=lambda x: (-x["valCr"], x["title"]))
+    return out
 
 
 def calculate_account_category_sales_mysql(cursor, session_id, zone=None, region=None):

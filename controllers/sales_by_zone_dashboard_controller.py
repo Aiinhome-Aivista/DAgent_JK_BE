@@ -569,7 +569,38 @@ def ensure_sales_by_zone_table(conn):
 # 3. Bulk Sync Permutations (For Scheduler & Sync Now Button)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _sales_by_zone_hana_chunked(cursor, schema):
+def _get_inc_rep_months_sbz(cursor, schema):
+    from datetime import date
+    from helper.sales_filter_helper import CALENDAR_VIEW
+    cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."{CALENDAR_VIEW}" WHERE "Date_" = CURRENT_DATE')
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        return []
+    curr_rm = str(row[0]).strip()
+    target_rms = [curr_rm]
+    if date.today().day <= 3:
+        cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."{CALENDAR_VIEW}" WHERE "REP_MONTH" < ?', (curr_rm,))
+        prow = cursor.fetchone()
+        if prow and prow[0]:
+            target_rms.insert(0, str(prow[0]).strip())
+    placeholders = ", ".join(["?"] * len(target_rms))
+    cursor.execute(
+        f'SELECT CAST("REP_MONTH" AS VARCHAR), MAX(CAST("FIN_YEAR" AS INT)), MIN("Date_"), MAX("Date_") '
+        f'FROM "{schema}"."{CALENDAR_VIEW}" WHERE "REP_MONTH" IN ({placeholders}) '
+        f'GROUP BY "REP_MONTH" ORDER BY "REP_MONTH" ASC',
+        tuple(target_rms)
+    )
+    out = []
+    for r in cursor.fetchall():
+        if r and r[0]:
+            rm = str(r[0]).strip()
+            fy = int(r[1]) if r[1] is not None else int(rm[:4])
+            mo = int(rm[4:6]) if len(rm) >= 6 and rm[4:6].isdigit() else 1
+            out.append((rm, fy, mo, str(r[2])[:10], str(r[3])[:10]))
+    return out
+
+
+def _sales_by_zone_hana_chunked(cursor, schema, rep_months_only=None):
     """
     Memory-safe extraction for Sales by Zone: one HANA statement per reporting month (from 2024-01-01).
     Standard common filter + active-dealer semi-join are applied INSIDE the fact scan,
@@ -587,9 +618,15 @@ def _sales_by_zone_hana_chunked(cursor, schema):
 
     prime_cancel_columns(cursor, schema)
     boundary = get_rolling_sales_boundary(cursor, schema)
-    win_to = (date.today() + timedelta(days=2)).isoformat()
-    fys = list_fin_years(cursor, schema, "2024-01-01", win_to)
-    print(f"[Bulk Sync Sales by Zone] year-wise chunked: {len(fys)} financial years (boundary {boundary})", flush=True)
+    if rep_months_only:
+        fys = [(rm, d_from, d_to) for (rm, _fy, _mo, d_from, d_to) in rep_months_only]
+        is_rm_mode = True
+        print(f"[Bulk Sync Sales by Zone] incremental mode: {len(fys)} reporting month(s) {[x[0] for x in fys]} (boundary {boundary})", flush=True)
+    else:
+        win_to = (date.today() + timedelta(days=2)).isoformat()
+        fys = list_fin_years(cursor, schema, "2024-01-01", win_to)
+        is_rm_mode = False
+        print(f"[Bulk Sync Sales by Zone] year-wise chunked: {len(fys)} financial years (boundary {boundary})", flush=True)
 
     cat_dedup = (f'SELECT TRIM("CAT_CODE") AS "CAT_CODE", MAX("REP_CAT") AS "REP_CAT" '
                  f'FROM "{schema}"."ZIVF_CategoryMaster_01_TR" GROUP BY TRIM("CAT_CODE")')
@@ -598,21 +635,22 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                             WHEN '4' THEN 'Bias' WHEN '5' THEN 'Radial' WHEN '6' THEN 'Bias'
                             ELSE 'Others' END"""
 
-    max_fy = max(int(x[0]) for x in fys) if fys else 0
+    max_fy = max(int(x[0]) for x in fys) if (not is_rm_mode and fys) else 0
 
     def _chunk(ch):
         import json, os, tempfile
-        fy, d_from, d_to = ch
+        key_val, d_from, d_to = ch
         cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
-        cache_file = os.path.join(cache_dir, f"sales_by_zone_v2_{schema}_{fy}.json")
-        if int(fy) < max_fy and os.path.exists(cache_file):
+        cache_file = os.path.join(cache_dir, f"sales_by_zone_v2_{schema}_{key_val}.json")
+        if not is_rm_mode and int(key_val) < max_fy and os.path.exists(cache_file):
             try:
                 with open(cache_file, "r", encoding="utf-8") as cf:
                     return json.load(cf)
             except Exception:
                 pass
+        cal_filter = f'"REP_MONTH" = \'{key_val}\'' if is_rm_mode else f'"FIN_YEAR" = \'{key_val}\''
         in_fy = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
-                 f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
+                 f'WHERE {cal_filter}) AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
             schema, d_from, d_to, ["dealer_code", "SKU", "invoice_date", "ndp_value", "Tyre_Quantity"],
             boundary=boundary, alias="s", extra_where=in_fy
@@ -635,7 +673,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
                 FROM ({src}) x
                 GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), TRIM(x."SKU"), x."invoice_date"
             ) a
-            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da."FIN_YEAR" = '{fy}'
+            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da.{cal_filter}
             INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK",))}) cmd ON cmd.KUNNR_N = a.DLR
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
             LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
@@ -657,7 +695,7 @@ def _sales_by_zone_hana_chunked(cursor, schema):
         cursor.execute(sql)
         cols = [d[0] for d in cursor.description]
         res = [dict(zip(cols, r)) for r in cursor.fetchall()]
-        if int(fy) < max_fy and res:
+        if not is_rm_mode and int(key_val) < max_fy and res:
             try:
                 os.makedirs(cache_dir, exist_ok=True)
                 with open(cache_file, "w", encoding="utf-8") as cf:
@@ -692,6 +730,19 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
     ensure_sales_by_zone_table(mysql_conn)
 
     effective_session = session_id
+    has_history = False
+    try:
+        hc_cur = mysql_conn.cursor()
+        hc_cur.execute(
+            "SELECT COUNT(DISTINCT year_val) FROM `dashboard_sales_by_zone` WHERE session_id = %s AND year_val <> 'ALL'",
+            (str(effective_session).strip(),)
+        )
+        hc_row = hc_cur.fetchone()
+        hc_cur.close()
+        if hc_row and int(hc_row[0] or 0) >= 2:
+            has_history = True
+    except Exception:
+        has_history = False
     from helper.sap_connection import get_sap_connection_for_session
     hana_conn = None
     tunnel = None
@@ -730,11 +781,17 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
 
     cursor = None
     raw_rows = []
+    inc_ym_pairs = []
 
     try:
         if is_hana:
             cursor = hana_conn.cursor()
-            raw_rows = _sales_by_zone_hana_chunked(cursor, sap_schema)
+            inc_months = _get_inc_rep_months_sbz(cursor, sap_schema) if has_history else None
+            if inc_months:
+                inc_ym_pairs = [(str(fy), str(mo)) for (_rm, fy, mo, _s, _e) in inc_months]
+                raw_rows = _sales_by_zone_hana_chunked(cursor, sap_schema, rep_months_only=inc_months)
+            else:
+                raw_rows = _sales_by_zone_hana_chunked(cursor, sap_schema)
             if raw_rows is None:
                 print("[Bulk Sync Sales by Zone] HANA extraction incomplete -> aborting, existing cached rows kept.", flush=True)
                 return False
@@ -846,8 +903,10 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
         # Month: specific month number, ALL
         # Construction: specific construction, ALL
         # Tyre Type: specific tyre type, ALL
-        for y_dim in (y_str, "ALL"):
-            for m_dim in (m_str, "ALL"):
+        y_dims = (y_str,) if inc_ym_pairs else (y_str, "ALL")
+        m_dims = (m_str,) if inc_ym_pairs else (m_str, "ALL")
+        for y_dim in y_dims:
+            for m_dim in m_dims:
                 for c_dim in (c_str, "ALL"):
                     for t_dim in set((t_str, t_desc_str, "ALL")):
                         k = (y_dim, m_dim, c_dim, t_dim)
@@ -885,8 +944,6 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
     m_cur = None
     try:
         m_cur = mysql_conn.cursor()
-        m_cur.execute("DELETE FROM `dashboard_sales_by_zone` WHERE session_id = %s", (effective_session,))
-
         insert_sql = """
             INSERT INTO `dashboard_sales_by_zone`
                 (`session_id`, `year_val`, `month_val`, `construction_type`, `tyre_type`,
@@ -894,14 +951,76 @@ def bulk_sync_sales_by_zone_permutations(mysql_conn, session_id: str, user_id=No
                  `last_synced_at`, `created_at`)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-
         chunk_size = 5000
-        for i in range(0, len(batch_rows), chunk_size):
-            chunk = batch_rows[i:i + chunk_size]
-            m_cur.executemany(insert_sql, chunk)
+
+        if inc_ym_pairs:
+            for (y_k, m_k) in inc_ym_pairs:
+                m_cur.execute(
+                    "DELETE FROM `dashboard_sales_by_zone` WHERE session_id = %s AND year_val = %s AND month_val = %s",
+                    (effective_session, y_k, m_k)
+                )
+            for i in range(0, len(batch_rows), chunk_size):
+                m_cur.executemany(insert_sql, batch_rows[i:i + chunk_size])
+
+            affected_fys = sorted(set(y_k for (y_k, _m_k) in inc_ym_pairs))
+            for fy_k in affected_fys:
+                m_cur.execute(
+                    "DELETE FROM `dashboard_sales_by_zone` WHERE session_id = %s AND year_val = %s AND month_val = 'ALL'",
+                    (effective_session, fy_k)
+                )
+                m_cur.execute(
+                    "SELECT construction_type, tyre_type, zone_code, zone_name, SUM(sales_value), SUM(quantity) "
+                    "FROM `dashboard_sales_by_zone` "
+                    "WHERE session_id = %s AND year_val = %s AND month_val <> 'ALL' "
+                    "GROUP BY construction_type, tyre_type, zone_code, zone_name",
+                    (effective_session, fy_k)
+                )
+                fy_groups = collections.defaultdict(list)
+                fy_totals = collections.defaultdict(float)
+                for c_v, t_v, z_c, z_n, s_v, q_v in m_cur.fetchall():
+                    sf = round(float(s_v or 0.0), 2)
+                    qf = round(float(q_v or 0.0), 2)
+                    fy_groups[(c_v, t_v)].append((z_c, z_n, sf, qf))
+                    fy_totals[(c_v, t_v)] += sf
+                fy_all_batch = []
+                for (c_v, t_v), z_items in fy_groups.items():
+                    tot = fy_totals[(c_v, t_v)]
+                    for z_c, z_n, sf, qf in z_items:
+                        pct = round((sf / tot) * 100, 4) if tot > 0 else 0.0
+                        fy_all_batch.append((effective_session, fy_k, "ALL", c_v, t_v, z_c, z_n, sf, pct, qf, ist_now, ist_now))
+                for i in range(0, len(fy_all_batch), chunk_size):
+                    m_cur.executemany(insert_sql, fy_all_batch[i:i + chunk_size])
+
+            m_cur.execute("DELETE FROM `dashboard_sales_by_zone` WHERE session_id = %s AND year_val = 'ALL'", (effective_session,))
+            m_cur.execute(
+                "SELECT month_val, construction_type, tyre_type, zone_code, zone_name, SUM(sales_value), SUM(quantity) "
+                "FROM `dashboard_sales_by_zone` "
+                "WHERE session_id = %s AND year_val <> 'ALL' "
+                "GROUP BY month_val, construction_type, tyre_type, zone_code, zone_name",
+                (effective_session,)
+            )
+            yr_groups = collections.defaultdict(list)
+            yr_totals = collections.defaultdict(float)
+            for m_v, c_v, t_v, z_c, z_n, s_v, q_v in m_cur.fetchall():
+                sf = round(float(s_v or 0.0), 2)
+                qf = round(float(q_v or 0.0), 2)
+                yr_groups[(m_v, c_v, t_v)].append((z_c, z_n, sf, qf))
+                yr_totals[(m_v, c_v, t_v)] += sf
+            yr_all_batch = []
+            for (m_v, c_v, t_v), z_items in yr_groups.items():
+                tot = yr_totals[(m_v, c_v, t_v)]
+                for z_c, z_n, sf, qf in z_items:
+                    pct = round((sf / tot) * 100, 4) if tot > 0 else 0.0
+                    yr_all_batch.append((effective_session, "ALL", m_v, c_v, t_v, z_c, z_n, sf, pct, qf, ist_now, ist_now))
+            for i in range(0, len(yr_all_batch), chunk_size):
+                m_cur.executemany(insert_sql, yr_all_batch[i:i + chunk_size])
+        else:
+            m_cur.execute("DELETE FROM `dashboard_sales_by_zone` WHERE session_id = %s", (effective_session,))
+            for i in range(0, len(batch_rows), chunk_size):
+                m_cur.executemany(insert_sql, batch_rows[i:i + chunk_size])
 
         mysql_conn.commit()
-        print(f"[Bulk Sync Sales by Zone] ✅ Successfully committed {len(batch_rows)} rows to `dashboard_sales_by_zone`.", flush=True)
+        print(f"[Bulk Sync Sales by Zone] ✅ Successfully committed rows to `dashboard_sales_by_zone` (incremental={bool(inc_ym_pairs)}).", flush=True)
         return True
 
     except Exception as e:

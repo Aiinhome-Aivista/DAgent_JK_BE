@@ -708,7 +708,7 @@ def bulk_sync_sales_report_by_values(mysql_conn, session_id: str, user_id=None):
         years_to_sync = [curr_yr, curr_yr - 1]
         print(f"[{TABLE_NAME}] Bulk syncing {len(master_months)} months for years {years_to_sync}...", flush=True)
         from datetime import date, timedelta
-        _recent_cutoff = (date(curr_yr, int(det_month), 1) - timedelta(days=62)).strftime("%Y%m")
+        _recent_cutoff = (date(curr_yr, int(det_month), 1) - timedelta(days=3)).strftime("%Y%m")
 
         for yr in years_to_sync:
             for m_item in master_months:

@@ -555,6 +555,23 @@ def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
         _use_main_db(mysql_conn)
         m_cur = mysql_conn.cursor()
 
+        # Check existing cached (year_val, month_val) slices in MySQL for incremental skip
+        cached_years = set()
+        cached_curr_months = set()
+        try:
+            m_cur.execute(
+                "SELECT DISTINCT year_val, month_val FROM `dashboard_category_sales` "
+                "WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL'",
+                (str(session_id).strip(),)
+            )
+            for cy, cm in m_cur.fetchall():
+                if cy:
+                    cached_years.add(str(cy).strip())
+                    if str(cy).strip() == str(curr_fy) and cm and str(cm).strip() != "ALL":
+                        cached_curr_months.add(str(cm).strip())
+        except Exception:
+            cached_years, cached_curr_months = set(), set()
+
         insert_sql = """
             INSERT INTO `dashboard_category_sales`
                 (`session_id`, `zone_code`, `region_code`, `year_val`, `month_val`, `category_name`, `total_sales_cr`, `total_tyre_quantity`, `val_ach_pct`, `last_synced_at`, `created_at`)
@@ -563,7 +580,38 @@ def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
 
         for yr_int in fy_list:
             yr_str = str(yr_int)
-            rep_s, rep_e = get_rep_year_bounds(cursor, schema, yr_int)
+            if yr_int < curr_fy and yr_str in cached_years:
+                print(f"[Bulk Sync Category Sales] FY {yr_str}: already cached in MySQL -> skipping HANA scan.", flush=True)
+                continue
+
+            inc_rms = []
+            if yr_int == curr_fy and len(cached_curr_months) >= 1:
+                try:
+                    cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "Date_" = CURRENT_DATE')
+                    rm_row = cursor.fetchone()
+                    if rm_row and rm_row[0]:
+                        curr_rm = str(rm_row[0]).strip()
+                        inc_rms = [curr_rm]
+                        if now.day <= 3:
+                            cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "REP_MONTH" < ?', (curr_rm,))
+                            prm_row = cursor.fetchone()
+                            if prm_row and prm_row[0]:
+                                inc_rms.insert(0, str(prm_row[0]).strip())
+                except Exception:
+                    inc_rms = []
+
+            if inc_rms:
+                rm_in = ", ".join(f"'{r}'" for r in inc_rms)
+                cursor.execute(
+                    f'SELECT MIN("Date_"), MAX("Date_") FROM "{schema}"."ZITR_DayAttribute_01_TR" WHERE "REP_MONTH" IN ({rm_in})'
+                )
+                b_row = cursor.fetchone()
+                rep_s = str(b_row[0])[:10] if b_row and b_row[0] else None
+                rep_e = str(b_row[1])[:10] if b_row and b_row[1] else None
+                print(f"[Bulk Sync Category Sales] FY {yr_str}: incremental mode for REP_MONTH {inc_rms} ({rep_s}..{rep_e})", flush=True)
+            else:
+                rep_s, rep_e = get_rep_year_bounds(cursor, schema, yr_int)
+
             if rep_s and rep_e:
                 yr_cond = f"AND s.\"invoice_date\" >= TO_DATE('{rep_s}', 'YYYY-MM-DD') AND s.\"invoice_date\" <= TO_DATE('{rep_e}', 'YYYY-MM-DD')"
             elif rep_s:
@@ -680,7 +728,38 @@ def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
                 ach = round((raw_ndp / t_raw) * 100.0, 2) if t_raw > 0 else 0.0
                 batch.append((str(session_id).strip(), yr_str, "ALL", cat_name, cr, qty_val, ach, ist_now, ist_now))
 
-            if batch:
+            if inc_rms and batch:
+                active_m_strs = [str(int(r[4:6])) for r in inc_rms if len(r) >= 6 and r[4:6].isdigit()]
+                month_batch = [b for b in batch if b[2] != "ALL"]
+                if active_m_strs:
+                    m_ph = ", ".join(["%s"] * len(active_m_strs))
+                    m_cur.execute(
+                        f"DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL' AND year_val = %s AND month_val IN ({m_ph}, 'ALL')",
+                        tuple([str(session_id).strip(), yr_str] + active_m_strs)
+                    )
+                    if month_batch:
+                        m_cur.executemany(insert_sql, month_batch)
+                    m_cur.execute(
+                        "SELECT category_name, SUM(total_sales_cr), SUM(total_tyre_quantity) "
+                        "FROM `dashboard_category_sales` "
+                        "WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL' AND year_val = %s AND month_val <> 'ALL' "
+                        "GROUP BY category_name",
+                        (str(session_id).strip(), yr_str)
+                    )
+                    all_batch = []
+                    for cname_r, sum_cr_r, sum_qty_r in m_cur.fetchall():
+                        cr_f = round(float(sum_cr_r or 0.0), 2)
+                        qty_f = float(sum_qty_r or 0.0)
+                        if cr_f <= 0:
+                            continue
+                        t_raw = tgt_ytd_map.get(str(cname_r).strip().upper(), 0.0)
+                        ach_f = round(((cr_f * 10000000.0) / t_raw) * 100.0, 2) if t_raw > 0 else 0.0
+                        all_batch.append((str(session_id).strip(), yr_str, "ALL", str(cname_r).strip(), cr_f, qty_f, ach_f, ist_now, ist_now))
+                    if all_batch:
+                        m_cur.executemany(insert_sql, all_batch)
+                    mysql_conn.commit()
+                    print(f"[Bulk Sync Category Sales] FY {yr_str} (incremental): saved {len(month_batch)} monthly + {len(all_batch)} ALL rows", flush=True)
+            elif batch:
                 m_cur.execute(
                     "DELETE FROM `dashboard_category_sales` WHERE session_id = %s AND zone_code = 'ALL' AND region_code = 'ALL' AND year_val = %s",
                     (str(session_id).strip(), yr_str)

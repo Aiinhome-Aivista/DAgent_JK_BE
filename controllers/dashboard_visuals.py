@@ -4688,6 +4688,7 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
     failed_fys = set()
 
     fys = list_fin_years(cursor, schema, win_from_s, win_to_s)
+    max_fy = max(int(x[0]) for x in fys) if fys else 0
     print(f"[Bulk Sync Key Metrics] year-wise chunked: {len(fys)} financial years "
           f"(window {win_from_s}..{win_to_s}, boundary {boundary})", flush=True)
 
@@ -4702,7 +4703,24 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
 
     # ── one financial year: revenue + top tyre + leading region + billing scope + attrition ──
     def _fy_chunk(ch):
+        import json, os, tempfile
         fy, d_from, d_to = ch
+        cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
+        cache_file = os.path.join(cache_dir, f"km_fy_v1_{schema}_{fy}.json")
+        if int(fy) < max_fy and os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as cf:
+                    cached = json.load(cf)
+                return (
+                    int(cached["fy"]),
+                    cached["rev_rows"],
+                    cached["tyre_rows"],
+                    cached["reg_rows"],
+                    cached["bs_rows"],
+                    set(cached["dealers"]),
+                )
+            except Exception:
+                pass
         src_rev = build_sales_source(
             schema, d_from, d_to, ["invoice_date", "ndp_value", "dealer_code", "SKU"],
             boundary=boundary, alias="s", common_where=_common
@@ -4780,6 +4798,20 @@ def _bulk_key_metrics_hana_chunked(cursor, schema):
         """
         cursor.execute(att_sql)
         dealers = {str(r[0]) for r in cursor.fetchall() if r and r[0] is not None}
+        if int(fy) < max_fy and rev_rows:
+            try:
+                os.makedirs(cache_dir, exist_ok=True)
+                with open(cache_file, "w", encoding="utf-8") as cf:
+                    json.dump({
+                        "fy": int(fy),
+                        "rev_rows": [list(r) for r in rev_rows],
+                        "tyre_rows": [list(r) for r in tyre_rows],
+                        "reg_rows": [list(r) for r in reg_rows],
+                        "bs_rows": [list(r) for r in bs_rows],
+                        "dealers": list(dealers),
+                    }, cf, default=str)
+            except Exception:
+                pass
         return int(fy), rev_rows, tyre_rows, reg_rows, bs_rows, dealers
 
     for ch, res in run_chunked("Bulk Sync Key Metrics:fy", fys, _fy_chunk):

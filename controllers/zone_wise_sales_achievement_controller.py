@@ -757,7 +757,7 @@ def bulk_sync_zone_wise_sales_achievement(mysql_conn, session_id: str, user_id=N
         master_months = fetch_master_months(h_cur, schema)
         print(f"[{TABLE_NAME}] Bulk syncing {len(master_months)} months for session {session_id}...", flush=True)
         from datetime import date, timedelta
-        _recent_cutoff = (date(current_year, int(det_mo), 1) - timedelta(days=62)).strftime("%Y%m")
+        _recent_cutoff = (date(current_year, int(det_mo), 1) - timedelta(days=3)).strftime("%Y%m")
 
         for m_item in master_months:
             m_no = m_item["month_no"]

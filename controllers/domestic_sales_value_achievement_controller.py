@@ -1037,7 +1037,7 @@ def bulk_sync_domestic_sales_value_achievement(mysql_conn, session_id: str, user
         print(f"[{TABLE_NAME}] Bulk syncing {len(master_months)} months for years {years_to_sync} (current and previous)...", flush=True)
 
         from datetime import date, timedelta
-        _recent_cutoff = (date(curr_yr, int(det_month), 1) - timedelta(days=62)).strftime("%Y%m")
+        _recent_cutoff = (date(curr_yr, int(det_month), 1) - timedelta(days=3)).strftime("%Y%m")
 
         for yr in years_to_sync:
             for m_item in master_months:

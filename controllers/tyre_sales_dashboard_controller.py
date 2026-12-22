@@ -486,6 +486,17 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
     ensure_tyre_sales_table(mysql_conn)
 
     effective_session = session_id
+    cached_years = set()
+    try:
+        hc_cur = mysql_conn.cursor()
+        hc_cur.execute(
+            "SELECT DISTINCT year_val FROM `dashboard_tyre_sales_top_10` WHERE session_id = %s AND year_val <> 'ALL'",
+            (str(effective_session).strip(),)
+        )
+        cached_years = {str(r[0]).strip() for r in hc_cur.fetchall() if r and r[0]}
+        hc_cur.close()
+    except Exception:
+        cached_years = set()
     from helper.sap_connection import get_sap_connection_for_session
     hana_conn = None
     tunnel = None
@@ -675,7 +686,16 @@ def bulk_sync_tyre_sales_permutations(mysql_conn, session_id: str, user_id=None)
     m_cur = None
     try:
         m_cur = mysql_conn.cursor()
-        m_cur.execute("DELETE FROM `dashboard_tyre_sales_top_10` WHERE session_id = %s", (effective_session,))
+        all_years_present = sorted({y_val for (y_val, *_rest) in slice_tyres.keys() if y_val != "ALL"})
+        max_yr_str = all_years_present[-1] if all_years_present else None
+        if max_yr_str and len(cached_years) >= 2 and all(y in cached_years for y in all_years_present[:-1]):
+            m_cur.execute(
+                "DELETE FROM `dashboard_tyre_sales_top_10` WHERE session_id = %s AND year_val IN (%s, 'ALL')",
+                (effective_session, max_yr_str)
+            )
+            batch_rows = [r for r in batch_rows if r[1] in (max_yr_str, "ALL")]
+        else:
+            m_cur.execute("DELETE FROM `dashboard_tyre_sales_top_10` WHERE session_id = %s", (effective_session,))
 
         insert_sql = """
             INSERT INTO `dashboard_tyre_sales_top_10`

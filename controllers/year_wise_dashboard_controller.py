@@ -908,7 +908,38 @@ def ensure_year_wise_sales_table(conn):
         print(f"[Year-wise Sales Table] init note: {e}", flush=True)
 
 
-def _year_wise_hana_chunked(cursor, schema):
+def _get_inc_rep_months_yw(cursor, schema):
+    from datetime import date
+    from helper.sales_filter_helper import CALENDAR_VIEW
+    cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."{CALENDAR_VIEW}" WHERE "Date_" = CURRENT_DATE')
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        return []
+    curr_rm = str(row[0]).strip()
+    target_rms = [curr_rm]
+    if date.today().day <= 3:
+        cursor.execute(f'SELECT MAX("REP_MONTH") FROM "{schema}"."{CALENDAR_VIEW}" WHERE "REP_MONTH" < ?', (curr_rm,))
+        prow = cursor.fetchone()
+        if prow and prow[0]:
+            target_rms.insert(0, str(prow[0]).strip())
+    placeholders = ", ".join(["?"] * len(target_rms))
+    cursor.execute(
+        f'SELECT CAST("REP_MONTH" AS VARCHAR), MAX(CAST("FIN_YEAR" AS INT)), MIN("Date_"), MAX("Date_") '
+        f'FROM "{schema}"."{CALENDAR_VIEW}" WHERE "REP_MONTH" IN ({placeholders}) '
+        f'GROUP BY "REP_MONTH" ORDER BY "REP_MONTH" ASC',
+        tuple(target_rms)
+    )
+    out = []
+    for r in cursor.fetchall():
+        if r and r[0]:
+            rm = str(r[0]).strip()
+            fy = int(r[1]) if r[1] is not None else int(rm[:4])
+            mo = int(rm[4:6]) if len(rm) >= 6 and rm[4:6].isdigit() else 1
+            out.append((rm, fy, mo, str(r[2])[:10], str(r[3])[:10]))
+    return out
+
+
+def _year_wise_hana_chunked(cursor, schema, rep_months_only=None):
     """
     Memory-safe extraction for the Year-wise sales permutations: one HANA statement per reporting month.
     Fact rows -> filtered (standard common sales filter, active dealer)
@@ -927,16 +958,23 @@ def _year_wise_hana_chunked(cursor, schema):
 
     prime_cancel_columns(cursor, schema)
     boundary = get_rolling_sales_boundary(cursor, schema)
-    rep_2024_s, _ = get_rep_year_bounds(cursor, schema, 2024)
-    start_2024 = rep_2024_s or "2024-01-01"
-    win_to = (date.today() + timedelta(days=2)).isoformat()
-    fys = list_fin_years(cursor, schema, start_2024, win_to)
-    print(f"[Bulk Sync Year-wise] year-wise chunked: {len(fys)} financial years from {start_2024} (boundary {boundary})", flush=True)
+    if rep_months_only:
+        fys = [(rm, d_from, d_to) for (rm, _fy, _mo, d_from, d_to) in rep_months_only]
+        is_rm_mode = True
+        print(f"[Bulk Sync Year-wise] incremental mode: {len(fys)} reporting month(s) {[x[0] for x in fys]} (boundary {boundary})", flush=True)
+    else:
+        rep_2024_s, _ = get_rep_year_bounds(cursor, schema, 2024)
+        start_2024 = rep_2024_s or "2024-01-01"
+        win_to = (date.today() + timedelta(days=2)).isoformat()
+        fys = list_fin_years(cursor, schema, start_2024, win_to)
+        is_rm_mode = False
+        print(f"[Bulk Sync Year-wise] year-wise chunked: {len(fys)} financial years from {start_2024} (boundary {boundary})", flush=True)
 
     def _chunk(ch):
-        fy, d_from, d_to = ch
+        key_val, d_from, d_to = ch
+        cal_filter = f'"REP_MONTH" = \'{key_val}\'' if is_rm_mode else f'"FIN_YEAR" = \'{key_val}\''
         in_fy = (f's."invoice_date" IN (SELECT "Date_" FROM "{schema}"."{CALENDAR_VIEW}" '
-                 f'WHERE "FIN_YEAR" = \'{fy}\') AND ' + active_dealer_cond(schema, "s"))
+                 f'WHERE {cal_filter}) AND ' + active_dealer_cond(schema, "s"))
         src = build_sales_source(
             schema, d_from, d_to, ["dealer_code", "invoice_date", "ndp_value"],
             boundary=boundary, alias="s", extra_where=in_fy
@@ -958,7 +996,7 @@ def _year_wise_hana_chunked(cursor, schema):
                 FROM ({src}) x
                 GROUP BY LTRIM(TRIM(x."dealer_code"), '0'), x."invoice_date"
             ) a
-            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da."FIN_YEAR" = '{fy}'
+            INNER JOIN "{schema}"."{CALENDAR_VIEW}" da ON a.DT = da."Date_" AND da.{cal_filter}
             INNER JOIN ({customer_dim_sql(schema, extra_columns=("BZIRK", "CH_TYPE"))}) cmd ON cmd.KUNNR_N = a.DLR
             LEFT JOIN "{schema}"."ZIVF_TerritoryMaster_01_TR" tm ON cmd."BZIRK" = TRIM(tm."BZIRK")
             LEFT JOIN "{schema}"."ZIVF_RegionMaster_MD_01" rm ON TRIM(tm."REGIO") = TRIM(rm."region_code")
@@ -1004,6 +1042,20 @@ def bulk_sync_year_wise_sales_comparison(mysql_conn, session_id: str, user_id=No
     ensure_year_wise_sales_table(mysql_conn)
 
     effective_session = session_id
+
+    has_history = False
+    try:
+        hc_cur = mysql_conn.cursor()
+        hc_cur.execute(
+            "SELECT COUNT(DISTINCT sales_year) FROM `year_wise_sales_comparison` WHERE session_id = %s",
+            (str(effective_session).strip(),)
+        )
+        hc_row = hc_cur.fetchone()
+        hc_cur.close()
+        if hc_row and int(hc_row[0] or 0) >= 2:
+            has_history = True
+    except Exception:
+        has_history = False
     from helper.sap_connection import get_sap_connection_for_session
     hana_conn = None
     tunnel = None
@@ -1042,10 +1094,16 @@ def bulk_sync_year_wise_sales_comparison(mysql_conn, session_id: str, user_id=No
 
     cursor = None
     raw_rows = []
+    inc_ym_pairs = []
     try:
         if is_hana:
             cursor = hana_conn.cursor()
-            raw_rows = _year_wise_hana_chunked(cursor, sap_schema)
+            inc_months = _get_inc_rep_months_yw(cursor, sap_schema) if has_history else None
+            if inc_months:
+                inc_ym_pairs = [(fy, mo) for (_rm, fy, mo, _s, _e) in inc_months]
+                raw_rows = _year_wise_hana_chunked(cursor, sap_schema, rep_months_only=inc_months)
+            else:
+                raw_rows = _year_wise_hana_chunked(cursor, sap_schema)
             if raw_rows is None:
                 print("[Bulk Sync Year-wise] HANA extraction incomplete -> aborting, existing cached rows kept.", flush=True)
                 return False
@@ -1154,8 +1212,14 @@ def bulk_sync_year_wise_sales_comparison(mysql_conn, session_id: str, user_id=No
 
     try:
         ins_cur = mysql_conn.cursor()
-        # Clean delete existing rows for this session so fresh rows have updated created_at and last_synced_at
-        ins_cur.execute("DELETE FROM `year_wise_sales_comparison` WHERE session_id = %s", (str(effective_session).strip(),))
+        if inc_ym_pairs:
+            for (fy_k, mo_k) in inc_ym_pairs:
+                ins_cur.execute(
+                    "DELETE FROM `year_wise_sales_comparison` WHERE session_id = %s AND sales_year = %s AND month_no = %s",
+                    (str(effective_session).strip(), fy_k, mo_k)
+                )
+        else:
+            ins_cur.execute("DELETE FROM `year_wise_sales_comparison` WHERE session_id = %s", (str(effective_session).strip(),))
 
         upsert_sql = """
             INSERT INTO `year_wise_sales_comparison`

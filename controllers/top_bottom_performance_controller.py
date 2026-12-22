@@ -326,10 +326,34 @@ def _compute_top_bottom_all_periods_hana(cursor, schema: str, dimension: str, pe
         PERIOD_YEAR: ({}, {}),
     }
 
+    import json, os, tempfile
+    cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
+    curr_rm_code = str(rep_months[-1][0]).strip() if rep_months else ""
+    prev_rm_code = str(rep_months[-2][0]).strip() if (len(rep_months) >= 2 and datetime.now().day <= 3) else ""
+
     for rm_code, rm_s, rm_e, _ in rep_months:
-        sql = _build_dimension_agg_sql(schema, dimension, rm_s, rm_e, boundary=boundary, extra_dealer_cond=dealer_cond)
-        sanitize_and_execute_hana(cursor, schema, sql)
-        rows = _fetchall_dict(cursor)
+        rm_str = str(rm_code).strip()
+        is_closed_rm = rm_str and rm_str != curr_rm_code and rm_str != prev_rm_code
+        safe_dim = str(dimension).replace(" ", "_")
+        cache_file = os.path.join(cache_dir, f"tb_rm_v1_{schema}_{safe_dim}_{rm_str}.json")
+        rows = None
+        if is_closed_rm and os.path.exists(cache_file):
+            try:
+                with open(cache_file, "r", encoding="utf-8") as cf:
+                    rows = json.load(cf)
+            except Exception:
+                rows = None
+        if rows is None:
+            sql = _build_dimension_agg_sql(schema, dimension, rm_s, rm_e, boundary=boundary, extra_dealer_cond=dealer_cond)
+            sanitize_and_execute_hana(cursor, schema, sql)
+            rows = _fetchall_dict(cursor)
+            if is_closed_rm and rows:
+                try:
+                    os.makedirs(cache_dir, exist_ok=True)
+                    with open(cache_file, "w", encoding="utf-8") as cf:
+                        json.dump(rows, cf, default=str)
+                except Exception:
+                    pass
         targets = [PERIOD_YEAR]
         if rm_s >= q_from or rm_e >= q_from:
             targets.append(PERIOD_QUARTER)
