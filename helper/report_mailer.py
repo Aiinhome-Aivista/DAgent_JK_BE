@@ -120,7 +120,10 @@ def _fetch_session_analysis_summary(conn, session_id: str = None, workspace_id: 
     cur = None
     raw = None
     try:
-        cur = conn.cursor(dictionary=True) if hasattr(conn, "cursor") else conn.cursor()
+        try:
+            cur = conn.cursor(dictionary=True)
+        except TypeError:
+            cur = conn.cursor()
 
         # 1. Direct query on session_analysis_cache by session_id
         if session_id and str(session_id).strip() not in ("", "null", "None"):

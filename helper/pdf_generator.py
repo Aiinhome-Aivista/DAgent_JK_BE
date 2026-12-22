@@ -1328,7 +1328,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
 
         if cat_labels:
             fig, ax1 = plt.subplots(figsize=(11.5, 4.6))
-            x_cat = np.arange(len(cat_labels))
+            x_cat = list(range(len(cat_labels)))
             max_cr = max(cat_vals_cr) if cat_vals_cr else 1.0
             max_qty = max(cat_qtys) if cat_qtys else 1.0
             max_ach = max(cat_achs) if cat_achs else 100.0
