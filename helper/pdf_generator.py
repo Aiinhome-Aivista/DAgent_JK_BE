@@ -290,6 +290,12 @@ def sanitize_pdf_text(text: str) -> str:
     s = re.sub(r'\*([^*]+)\*', r'\1', s)
     # Strip HTML tags if any
     s = re.sub(r'<[^<]+?>', '', s)
+    # Normalize "(Current Year: ...)" and "<date> - Till Now" dynamically to match UI FY label
+    _now_lbl = datetime.datetime.now()
+    _fy_lbl_yr = _now_lbl.year if _now_lbl.month >= 4 else _now_lbl.year - 1
+    _fy_lbl = f"FY {_fy_lbl_yr}-{str(_fy_lbl_yr + 1)[-2:]} - Till {_now_lbl.strftime('%b')}"
+    s = re.sub(r'\(Current Year:\s*[^)]*\)', f'({_fy_lbl})', s, flags=re.IGNORECASE)
+    s = re.sub(r'\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s*-\s*Till Now\b', _fy_lbl, s, flags=re.IGNORECASE)
     return s.encode('latin-1', 'replace').decode('latin-1')
 
 

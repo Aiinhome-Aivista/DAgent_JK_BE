@@ -289,6 +289,11 @@ def _format_summary_to_email_html(report_text: str) -> str:
     """Converts the analysis summary markdown into clean inline-styled HTML for emails."""
     if not report_text:
         return ""
+    _now_lbl = datetime.datetime.now()
+    _fy_lbl_yr = _now_lbl.year if _now_lbl.month >= 4 else _now_lbl.year - 1
+    _fy_lbl = f"FY {_fy_lbl_yr}-{str(_fy_lbl_yr + 1)[-2:]} – Till {_now_lbl.strftime('%b')}"
+    report_text = re.sub(r'\(Current Year:\s*[^)]*\)', f'({_fy_lbl})', report_text, flags=re.IGNORECASE)
+    report_text = re.sub(r'\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s*[–—-]\s*Till Now\b', _fy_lbl, report_text, flags=re.IGNORECASE)
 
     def fmt_inline(line: str) -> str:
         s = html_lib.escape(line, quote=False)
