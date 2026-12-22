@@ -24,6 +24,9 @@ from controllers.sales_dashboard import (
     get_exposure_pct_controller
 )
 from controllers.category_sales import get_category_sales_controller
+from controllers.year_wise_dashboard_controller import get_year_wise_sales_controller
+from controllers.tyre_sales_dashboard_controller import get_tyre_sales_data_controller
+from controllers.sales_by_zone_dashboard_controller import get_sales_by_zone_data_controller
 
 def _fmt_sales_val(val) -> str:
     """Formats numeric sales values cleanly (converting raw Rupees >= 1 Cr to 'Rs. X.XX Cr')."""
@@ -353,7 +356,9 @@ def draw_full_summary_report(pdf, summary_text: str):
     pdf.cell(0, 6, "EXECUTIVE ANALYSIS REPORT", ln=True)
     pdf.set_font("Arial", 'I', 8)
     pdf.set_text_color(100, 116, 139) # Slate-500
-    pdf.cell(0, 4, "Current Year: 01 Jan 2026 - Till Now | Tyre & Tube Business Performance Analysis", ln=True)
+    _now_hdr = datetime.datetime.now()
+    _fy_hdr = _now_hdr.year if _now_hdr.month >= 4 else _now_hdr.year - 1
+    pdf.cell(0, 4, f"FY {_fy_hdr}-{str(_fy_hdr + 1)[-2:]} (Till {_now_hdr.strftime('%b %Y')}) | Tyre & Tube Business Performance Analysis", ln=True)
     pdf.ln(1.5)
 
     narrative_lines = []
@@ -756,7 +761,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             data = res_json.get("data", {})
             if data:
                 kpis = []
-                for i in range(1, 17):
+                for i in [1, 17, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]:
                     metric = data.get(f"metric_{i}")
                     if metric and metric.get("label"):
                         kpis.append({
@@ -773,15 +778,15 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
     current_fy_year_num = now_dt.year if now_dt.month >= 4 else now_dt.year - 1
     current_month_num = now_dt.month
     current_month_label = now_dt.strftime("%b %Y").upper()
-    # Chart 1: Year-wise Sales Comparison (Current Year Only)
+    # Chart 1: Year-wise Sales Comparison (Current Financial Year - matching UI)
     try:
-        print(f"[PDF Generation] Fetching Chart 1 data (Year {current_year_num} only)...", flush=True)
-        chart1_payload = {"session_id": session_id, "selected_years": [current_year_num]}
+        print(f"[PDF Generation] Fetching Chart 1 data (FY {current_fy_year_num} only)...", flush=True)
+        chart1_payload = {"session_id": session_id, "selected_years": [current_fy_year_num]}
         with app.test_request_context(method="POST", json=chart1_payload):
-            res_json = extract_response(year_wise_sales_comparison_controller(get_db_connection))
+            res_json = extract_response(get_year_wise_sales_controller(get_db_connection))
             vis_data = res_json.get("visualization", [])
             if vis_data:
-                filtered_vis = [item for item in vis_data if str(item.get("year", current_year_num)) == str(current_year_num)]
+                filtered_vis = [item for item in vis_data if str(item.get("year", current_fy_year_num)) == str(current_fy_year_num)]
                 target_vis = filtered_vis if filtered_vis else vis_data
                 chart_data_1 = {item.get('month', f"M{i}")[:3].upper(): float(item.get('sales_value', 0)) for i, item in enumerate(target_vis)}
         print("[PDF Generation] Chart 1 data fetched successfully.", flush=True)
@@ -790,12 +795,12 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         chart_data_1 = {}
 
     chart_data_2 = {}
-    # Chart 2: Sales by Zone (2026 / Current Year)
+    # Chart 2: Sales by Zone (Current FY - matching UI)
     try:
         print(f"[PDF Generation] Fetching Chart 2 data (Sales by Zone)...", flush=True)
-        chart2_payload = {"session_id": session_id}
+        chart2_payload = {"session_id": session_id, "selected_years": [current_fy_year_num]}
         with app.test_request_context(method="POST", json=chart2_payload):
-            res_json = extract_response(sales_by_zone_data_controller(get_db_connection))
+            res_json = extract_response(get_sales_by_zone_data_controller(get_db_connection))
             vis_data = res_json.get("visualizations", [])
             if vis_data and "data" in vis_data[0]:
                 arr = vis_data[0]["data"]
@@ -839,12 +844,12 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         }
 
     chart_data_3 = {}
-    # Chart 3: Top 10 Tyre Types by Sales (2026)
+    # Chart 3: Top 10 Categories by Sales (Current FY - matching UI)
     try:
-        print(f"[PDF Generation] Fetching Chart 3 data (Top 10 Tyre Types)...", flush=True)
-        chart3_payload = {"session_id": session_id}
+        print(f"[PDF Generation] Fetching Chart 3 data (Top 10 Categories)...", flush=True)
+        chart3_payload = {"session_id": session_id, "selected_years": [current_fy_year_num]}
         with app.test_request_context(method="POST", json=chart3_payload):
-            res_json = extract_response(tyre_sales_data_controller(get_db_connection))
+            res_json = extract_response(get_tyre_sales_data_controller(get_db_connection))
             vis_data = res_json.get("visualizations", [])
             if vis_data and "data" in vis_data[0]:
                 arr = vis_data[0]["data"]
@@ -1241,36 +1246,43 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         if plan4:
             ax1.set_ylim(0, max(plan4) * 1.20)
             
-        # Data labels for Sale Value (Sky Blue badges)
+        max_p = max(plan4) if plan4 else 1.0
+        # Data labels for Sale Value (Sky Blue badges - inside tall bars, left-offset on short bars)
         for i in range(len(labels4)):
             if sale4[i] >= 0:
+                is_tall = sale4[i] >= max_p * 0.14
                 ax1.annotate(
                     f"{sale4[i]:.2f}",
-                    xy=(x[i] - 0.12, sale4[i]),
-                    xytext=(0, 4),
+                    xy=(x[i], sale4[i]),
+                    xytext=(0, -12) if is_tall else (-16, 4),
                     textcoords="offset points",
-                    ha='center',
-                    va='bottom',
-                    fontsize=8.5,
+                    ha='center' if is_tall else 'right',
+                    va='top' if is_tall else 'bottom',
+                    fontsize=8.2,
                     fontweight='bold',
                     color='#0369A1',
-                    bbox=dict(boxstyle='round,pad=0.2', facecolor='#F0F9FF', edgecolor='#BAE6FD', alpha=0.95, linewidth=0.8)
+                    bbox=dict(boxstyle='round,pad=0.2', facecolor='#F0F9FF', edgecolor='#BAE6FD', alpha=0.95, linewidth=0.8),
+                    zorder=4
                 )
         
-        # Data labels for Plan Value (Amber badges above orange dots)
+        # Data labels for Plan Value (Amber badges - below dot when near top green line, right-offset on short bars)
         for i in range(len(labels4)):
             if plan4[i] > 0:
+                is_near_top = plan4[i] >= max_p * 0.72
+                is_short = plan4[i] < max_p * 0.14
+                p_offset = (12, 6) if is_short else ((0, -14) if is_near_top else (0, 8))
                 ax1.annotate(
                     f"{plan4[i]:.2f}",
                     xy=(x[i], plan4[i]),
-                    xytext=(0, 7),
+                    xytext=p_offset,
                     textcoords="offset points",
-                    ha='center',
-                    va='bottom',
-                    fontsize=8.5,
+                    ha='left' if is_short else 'center',
+                    va='top' if is_near_top else 'bottom',
+                    fontsize=8.2,
                     fontweight='bold',
                     color='#B45309',
-                    bbox=dict(boxstyle='round,pad=0.2', facecolor='#FFFBEB', edgecolor='#FCD34D', alpha=0.95, linewidth=0.8)
+                    bbox=dict(boxstyle='round,pad=0.2', facecolor='#FFFBEB', edgecolor='#FCD34D', alpha=0.95, linewidth=0.8),
+                    zorder=5
                 )
         
         # Secondary axis for Achiev Value % (0 to 100% scale, exactly matching Engagement Zone UI)
@@ -1463,9 +1475,9 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
             if bot_plot_vals:
                 b_min, b_max = min(bot_plot_vals), max(bot_plot_vals)
                 if b_min < 0 and b_max <= 0:
-                    ax_bot.set_xlim(b_min * 1.28, 0)
+                    ax_bot.set_xlim(b_min * 1.58, 0)
                 elif b_min < 0 and b_max > 0:
-                    ax_bot.set_xlim(b_min * 1.25, b_max * 1.25)
+                    ax_bot.set_xlim(b_min * 1.55, b_max * 1.30)
                 elif b_max > 0:
                     ax_bot.set_xlim(0, b_max * 1.25)
 
@@ -1638,19 +1650,19 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
 
     # 2. Sales Revenue (Cr) - Report ID '8'
     if '8' in report_ids and os.path.exists(img4_path):
-        place_chart_section("Sales Revenue (Cr) by Zone 2026 YTD", img4_path, approx_h=85)
+        place_chart_section(f"Sales Revenue (Cr) by Zone (FY {current_fy_year_num}-{str(current_fy_year_num + 1)[-2:]} YTD)", img4_path, approx_h=85)
 
     # 3. Year-wise Sales Comparison - Report ID '1'
     if '1' in report_ids and os.path.exists(img1_path):
-        place_chart_section(f"Year-wise Sales Comparison ({current_year_num})", img1_path, approx_h=83)
+        place_chart_section(f"Year-wise Sales Comparison (FY {current_fy_year_num}-{str(current_fy_year_num + 1)[-2:]})", img1_path, approx_h=83)
     
     # 4. Sales by Zone - Report ID '2'
     if '2' in report_ids and os.path.exists(img2_path):
-        place_chart_section(f"Sales by Zone ({current_year_num})", img2_path, approx_h=83)
+        place_chart_section(f"Sales by Zone (FY {current_fy_year_num}-{str(current_fy_year_num + 1)[-2:]})", img2_path, approx_h=83)
     
-    # 5. Top 10 Tyre Types by Sales - Report ID '3'
+    # 5. Top 10 Categories by Sales - Report ID '3'
     if '3' in report_ids and os.path.exists(img3_path):
-        place_chart_section(f"Top 10 Tyre Types by Sales ({current_year_num})", img3_path, approx_h=83)
+        place_chart_section(f"Top 10 Categories by Sales (FY {current_fy_year_num}-{str(current_fy_year_num + 1)[-2:]})", img3_path, approx_h=83)
 
     # 6. Toppers & Draggers (2 Days Performance) - Report ID '12' (Placed right after Top 10 Tyre Types)
     # Sequential order: Customers -> Tyres -> Territories -> Regions -> Materials
@@ -1668,7 +1680,7 @@ def generate_pdf_report(db_conn, workspace_name, session_id, report_ids=None, su
         elif chart_data_5_cat:
             draw_category_sales_cards(pdf, f"Category Sales ({current_month_label})", chart_data_5_cat)
         if chart_data_5_acc:
-            draw_account_category_cards(pdf, f"Actual Sales by Account Category (Cr) - {current_year_num}", chart_data_5_acc)
+            draw_account_category_cards(pdf, f"Actual Sales by Account Category (Cr) - FY {current_fy_year_num}-{str(current_fy_year_num + 1)[-2:]}", chart_data_5_acc)
 
     # Non Billed Accounts (5), Overdue (6), Exposure (7) are COMMENTED OUT:
     # "akn comment kore rakho overdue, non bill acc, exposure ota mail e jabe na"
