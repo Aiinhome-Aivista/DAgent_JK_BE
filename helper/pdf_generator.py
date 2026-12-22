@@ -355,16 +355,26 @@ def draw_full_summary_report(pdf, summary_text: str):
 
     clean_text = sanitize_pdf_text(summary_text)
     lines = [ln.strip() for ln in clean_text.split('\n')]
-    
+
+    # Extract dynamic TITLE from summary_text (matching UI) if present
+    _now_hdr = datetime.datetime.now()
+    _fy_hdr = _now_hdr.year if _now_hdr.month >= 4 else _now_hdr.year - 1
+    subtitle_text = f"FY {_fy_hdr}-{str(_fy_hdr + 1)[-2:]} (Till {_now_hdr.strftime('%b %Y')}) | Tyre & Tube Business Performance Analysis"
+    for ln in lines[:6]:
+        if re.match(r'^TITLE:\s*', ln, re.I):
+            subtitle_text = re.sub(r'^TITLE:\s*', '', ln, flags=re.I).strip()
+            break
+        if ln.startswith("# "):
+            subtitle_text = ln.lstrip("# ").strip()
+            break
+
     # 1. Header Title
     pdf.set_font("Arial", 'B', 12)
     pdf.set_text_color(15, 23, 42) # Slate-900
     pdf.cell(0, 6, "EXECUTIVE ANALYSIS REPORT", ln=True)
     pdf.set_font("Arial", 'I', 8)
     pdf.set_text_color(100, 116, 139) # Slate-500
-    _now_hdr = datetime.datetime.now()
-    _fy_hdr = _now_hdr.year if _now_hdr.month >= 4 else _now_hdr.year - 1
-    pdf.cell(0, 4, f"FY {_fy_hdr}-{str(_fy_hdr + 1)[-2:]} (Till {_now_hdr.strftime('%b %Y')}) | Tyre & Tube Business Performance Analysis", ln=True)
+    pdf.multi_cell(190, 4, subtitle_text)
     pdf.ln(1.5)
 
     narrative_lines = []
@@ -375,8 +385,11 @@ def draw_full_summary_report(pdf, summary_text: str):
             i += 1
             continue
 
-        # Skip main markdown title if already drawn
-        if line.startswith("# ") and "Tyre & Tube" in line:
+        # Skip TITLE / markdown heading / Executive Summary heading lines from the narrative box
+        if re.match(r'^TITLE:\s*', line, re.I) or line.startswith("# "):
+            i += 1
+            continue
+        if re.match(r'^#{1,4}\s*Executive Summary\s*$', line, re.I) or re.match(r'^Executive Summary\s*$', line, re.I):
             i += 1
             continue
 
@@ -384,7 +397,10 @@ def draw_full_summary_report(pdf, summary_text: str):
         if line.startswith("## ") or re.match(r'^(?:###\s*)?(?:\d+\.\s*)?(?:Key Business Insights|Overall Performance|Revenue Trend|Product Performance|Customer Performance|Customer Churn|Geography Performance|Distribution|Target Performance|Business Risks|Actionable Recommendations)', line, re.I):
             break
 
-        narrative_lines.append(line)
+        # Also strip inline "### Executive Summary " prefix if LLM put it on the same line as the paragraph
+        line = re.sub(r'^#{1,4}\s*Executive Summary\s*', '', line, flags=re.I).strip()
+        if line:
+            narrative_lines.append(line)
         i += 1
 
     # Draw Executive Narrative Callout Card
