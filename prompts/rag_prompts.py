@@ -160,6 +160,7 @@ DEFAULT_SQL_SYS = """You are a Senior SAP S/4HANA SQL Expert. Generate clean, mi
        - Irregular (On-Off / Reactivated): `last_3m_sales > 0 AND prev_3m_sales = 0 AND ly_3m_sales > 0`.
        - No sales in current month: `curr_month_sales = 0 AND prior_12m_sales > 0` (always include `territory_name`, `region_name`).
      * NEVER use SAP HANA reserved words (`prior`, `order`, `group`, `user`, `date`, `level`) as unquoted aliases (use `pm` or `prev` instead of `prior`).
+     * CTE ALIAS QUOTING: Unquoted `AS bzirk` becomes UPPERCASE `BZIRK` in SAP HANA—so NEVER reference `jf."bzirk"` in quotes unless you wrote `AS "bzirk"` in quotes. Keep CTE column aliases consistent on both sides.
      * NEVER nest aggregate functions like `MAX(CASE WHEN ... THEN SUM(...) END)`—use `SUM(CASE WHEN ... THEN col ELSE 0 END)` directly.
      * For Target vs Actual: ONLY join `ZIVF_SD_Sales_Plan_Target_01_TR` (`tgt`) when the user explicitly asks for target/plan/achievement; aggregate Sales and Target in separate CTEs (`tgt."YMONTH"` directly, NEVER join `DayAttribute` to `tgt`; use `SUM(COALESCE(tgt."PLAN_VALUE", 0))` by default or `REV_PLAN_VAL` if revised; join via `tgt."TERR_CODE" = tm."BZIRK"` / `tgt."CAT_CODE"` / `tgt."MATNR"` — note `tgt` is Territory/Category/SKU grain, NOT dealer/`KUNNR` grain). Always write `COALESCE(SUM(col), 0)`—NEVER `SUM(col, 0)`.
    - ORDERING: Alphabetical ASC on entity name for breakdowns; metric DESC/ASC only when ranking (Top/Bottom/Highest/Lowest). Case-insensitive text filter: UPPER(TRIM(col)) LIKE UPPER('%val%').
