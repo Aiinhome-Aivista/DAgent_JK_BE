@@ -400,27 +400,102 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
     )
     """
 
-    # LEVEL 1: Zone Level
+    # LEVEL 1: Zone Level (incremental per closed REP_MONTH -> avoids 9-month SalesHistory scan)
     if level == 'zone':
-        zone_where = ""
-        if norm_zone_code:
-            zone_where = f"WHERE Z.\"P_ZONE\" = '{norm_zone_code}'"
+        import json, os, tempfile
+        from datetime import datetime as _dt
+        from helper.sap_connection import get_rolling_sales_boundary
+        from helper.sales_filter_helper import list_rep_months
 
-        hana_sql = f"""
-        {common_ctes},
-        ACTUAL_BY_ZONE AS
-        (
-            SELECT
-                COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, '')) AS P_ZONE,
-                SUM(S.SALES_VALUE) AS ACTUAL_SALES
-            FROM CURRENT_SALES S
-            INNER JOIN CUSTOMER_MAP C ON S.CUSTOMER_CODE = C.CUSTOMER_CODE
-            INNER JOIN TERRITORY_MAP T ON C.BZIRK = T.BZIRK
-            LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
-            GROUP BY COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
+        end_year_date = rep_e or _dt.now().strftime("%Y-%m-%d")
+        rep_months = list_rep_months(cursor, schema, start_year_date, end_year_date)
+        if not rep_months:
+            rep_months = [(start_year_date[:7].replace("-", ""), start_year_date, end_year_date, curr_year)]
+        boundary_date = get_rolling_sales_boundary(cursor, schema)
+        cache_dir = os.path.join(tempfile.gettempdir(), "dagent_fy_cache")
+        curr_rm_code = str(rep_months[-1][0]).strip()
+        prev_rm_code = str(rep_months[-2][0]).strip() if (len(rep_months) >= 2 and _dt.now().day <= 3) else ""
+
+        actual_by_zone = {}
+        for rm_code, rm_s, rm_e, _ in rep_months:
+            rm_str = str(rm_code).strip()
+            is_closed_rm = rm_str and rm_str != curr_rm_code and rm_str != prev_rm_code
+            cache_file = os.path.join(cache_dir, f"sales_rev_zone_v1_{schema}_{rm_str}.json")
+            rm_map = None
+            if is_closed_rm and os.path.exists(cache_file):
+                try:
+                    with open(cache_file, "r", encoding="utf-8") as cf:
+                        rm_map = json.load(cf)
+                except Exception:
+                    rm_map = None
+            if rm_map is None:
+                rm_act_sql = f"""
+                WITH
+                CUSTOMER_MAP AS (
+                    SELECT DISTINCT LPAD(TO_NVARCHAR(C."KUNNR"), 10, '0') AS CUSTOMER_CODE, TRIM(C."BZIRK") AS BZIRK
+                    FROM "{schema}"."ZIVF_CustomerMaster_01_MD" C WHERE {cust_filter_c}
+                ),
+                TERRITORY_MAP AS (
+                    SELECT DISTINCT TRIM(T."BZIRK") AS BZIRK, TRIM(T."REGIO") AS REGIO, TRIM(T."P_ZONE") AS P_ZONE
+                    FROM "{schema}"."ZIVF_TerritoryMaster_01_TR" T
+                ),
+                REGION_MAP AS (
+                    SELECT DISTINCT TRIM(R."region_code") AS REGION_CODE, TRIM(R."region_name") AS REGION_NAME, TRIM(R."zone_code") AS ZONE_CODE
+                    FROM "{schema}"."ZIVF_RegionMaster_MD_01" R
+                )
+                SELECT
+                    COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, '')) AS P_ZONE,
+                    SUM(S.SALES_VALUE) AS ACTUAL_SALES
+                FROM (
+                    SELECT LPAD(TRIM(S1."dealer_code"), 10, '0') AS CUSTOMER_CODE, SUM(S1.SALES_VALUE) AS SALES_VALUE
+                    FROM (
+                        SELECT s."dealer_code", SUM(COALESCE(s."ndp_value", 0)) AS SALES_VALUE
+                        FROM "{schema}"."ZPVF_SD_SalesHistory_01_TR" s
+                        WHERE {sales_filter_s}
+                          AND s."invoice_date" >= TO_DATE('{rm_s}', 'YYYY-MM-DD')
+                          AND s."invoice_date" <= TO_DATE('{rm_e}', 'YYYY-MM-DD')
+                          AND s."invoice_date" < '{boundary_date}'
+                        GROUP BY s."dealer_code"
+                        UNION ALL
+                        SELECT cs."dealer_code", SUM(COALESCE(cs."ndp_value", 0)) AS SALES_VALUE
+                        FROM "{schema}"."ZPVF_SD_CurrentSales_01_TR" cs
+                        WHERE {sales_filter_cs}
+                          AND cs."invoice_date" >= TO_DATE('{rm_s}', 'YYYY-MM-DD')
+                          AND cs."invoice_date" <= TO_DATE('{rm_e}', 'YYYY-MM-DD')
+                          AND cs."invoice_date" >= '{boundary_date}'
+                        GROUP BY cs."dealer_code"
+                    ) S1
+                    GROUP BY LPAD(TRIM(S1."dealer_code"), 10, '0')
+                ) S
+                INNER JOIN CUSTOMER_MAP C ON S.CUSTOMER_CODE = C.CUSTOMER_CODE
+                INNER JOIN TERRITORY_MAP T ON C.BZIRK = T.BZIRK
+                LEFT JOIN REGION_MAP RM ON (T.REGIO = RM.REGION_CODE OR (T.P_ZONE = RM.ZONE_CODE AND T.REGIO = RM.REGION_NAME))
+                GROUP BY COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, ''))
+                """
+                sanitize_and_execute_hana(cursor, schema, rm_act_sql)
+                rm_map = {str(r[0]).strip(): float(r[1] or 0.0) for r in cursor.fetchall() if r and r[0]}
+                if is_closed_rm and rm_map:
+                    try:
+                        os.makedirs(cache_dir, exist_ok=True)
+                        with open(cache_file, "w", encoding="utf-8") as cf:
+                            json.dump(rm_map, cf)
+                    except Exception:
+                        pass
+            for pz, val_f in rm_map.items():
+                actual_by_zone[pz] = actual_by_zone.get(pz, 0.0) + float(val_f or 0.0)
+
+        zone_where = f"WHERE Z.\"P_ZONE\" = '{norm_zone_code}'" if norm_zone_code else ""
+        plan_sql = f"""
+        WITH
+        TERRITORY_MAP AS (
+            SELECT DISTINCT TRIM(T."BZIRK") AS BZIRK, TRIM(T."REGIO") AS REGIO, TRIM(T."P_ZONE") AS P_ZONE
+            FROM "{schema}"."ZIVF_TerritoryMaster_01_TR" T
         ),
-        PLAN_BY_ZONE AS
-        (
+        REGION_MAP AS (
+            SELECT DISTINCT TRIM(R."region_code") AS REGION_CODE, TRIM(R."region_name") AS REGION_NAME, TRIM(R."zone_code") AS ZONE_CODE
+            FROM "{schema}"."ZIVF_RegionMaster_MD_01" R
+        ),
+        PLAN_BY_ZONE AS (
             SELECT
                 COALESCE(NULLIF(T.P_ZONE, ''), NULLIF(RM.ZONE_CODE, '')) AS P_ZONE,
                 SUM(IFNULL(P."PLAN_VALUE", 0)) AS ORIGINAL_PLAN,
@@ -434,41 +509,37 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
         )
         SELECT
             CASE Z."P_ZONE"
-                WHEN 'CZ' THEN 'Central Zone'
-                WHEN 'EZ' THEN 'East Zone'
-                WHEN 'NZ' THEN 'North Zone'
-                WHEN 'NP' THEN 'Nepal Zone'
-                WHEN 'SZ' THEN 'South Zone I'
-                WHEN 'TZ' THEN 'South Zone II'
-                WHEN 'WZ' THEN 'West Zone'
-                ELSE Z."NAME"
+                WHEN 'CZ' THEN 'Central Zone' WHEN 'EZ' THEN 'East Zone' WHEN 'NZ' THEN 'North Zone'
+                WHEN 'NP' THEN 'Nepal Zone' WHEN 'SZ' THEN 'South Zone I' WHEN 'TZ' THEN 'South Zone II'
+                WHEN 'WZ' THEN 'West Zone' ELSE Z."NAME"
             END AS "zone",
-            CASE Z."P_ZONE"
-                WHEN 'CZ' THEN 'Central Zone'
-                WHEN 'EZ' THEN 'East Zone'
-                WHEN 'NZ' THEN 'North Zone'
-                WHEN 'NP' THEN 'Nepal Zone'
-                WHEN 'SZ' THEN 'South Zone I'
-                WHEN 'TZ' THEN 'South Zone II'
-                WHEN 'WZ' THEN 'West Zone'
-                ELSE Z."NAME"
-            END AS "city",
-            ROUND(IFNULL(A.ACTUAL_SALES, 0) / 10000000, 2) AS "saleValueCr",
-            ROUND(IFNULL(P.ORIGINAL_PLAN, 0) / 10000000, 2) AS "planValueCr",
-            ROUND(IFNULL(P.REVISED_PLAN, 0) / 10000000, 2) AS "revisedPlanValueCr",
-            ROUND(
-                CASE WHEN IFNULL(P.ORIGINAL_PLAN, 0) = 0 THEN 0
-                     ELSE IFNULL(A.ACTUAL_SALES, 0) / P.ORIGINAL_PLAN * 100 END, 2
-            ) AS "achievValuePct",
+            ROUND(IFNULL(P.ORIGINAL_PLAN, 0), 2) AS "orig_plan_raw",
+            ROUND(IFNULL(P.REVISED_PLAN, 0), 2) AS "rev_plan_raw",
             Z."P_ZONE" AS "zoneCode",
             IFNULL(P.TARGET_RECORDS, 0) AS "targetRecords"
         FROM "{schema}"."ZIVF_ZoneMaster_01_TR" Z
-        LEFT JOIN ACTUAL_BY_ZONE A ON Z."P_ZONE" = A.P_ZONE
         LEFT JOIN PLAN_BY_ZONE P ON Z."P_ZONE" = P.P_ZONE
         {zone_where}
-        ORDER BY "saleValueCr" DESC
         """
-        sanitize_and_execute_hana(cursor, schema, hana_sql)
+        sanitize_and_execute_hana(cursor, schema, plan_sql)
+        results = []
+        for z_lbl, orig_p, rev_p, z_code, tgt_rec in cursor.fetchall():
+            zc_str = str(z_code).strip() if z_code else ""
+            act_raw = actual_by_zone.get(zc_str, 0.0)
+            orig_f = float(orig_p or 0.0)
+            rev_f = float(rev_p or 0.0)
+            results.append({
+                "zone": z_lbl,
+                "city": z_lbl,
+                "saleValueCr": round(act_raw / 10000000.0, 2),
+                "planValueCr": round(orig_f / 10000000.0, 2),
+                "revisedPlanValueCr": round(rev_f / 10000000.0, 2),
+                "achievValuePct": round((act_raw / orig_f) * 100.0, 2) if orig_f > 0 else 0.0,
+                "zoneCode": z_code,
+                "targetRecords": int(tgt_rec or 0),
+            })
+        results.sort(key=lambda x: x["saleValueCr"], reverse=True)
+        return results
 
     # LEVEL 3: Territory Level (Drilldown into selected Region)
     elif level == 'territory':

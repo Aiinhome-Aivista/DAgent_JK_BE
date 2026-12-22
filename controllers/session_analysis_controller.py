@@ -2297,92 +2297,49 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
         for k in ["total_revenue", "total_quantity", "total_transactions", "avg_transaction_value", "avg_selling_price", "sales_date_range"]:
             kpis[k] = None
 
-    # ---------- 2. Revenue Trend ----------
-    run("highest_sales_month", f"""
+    # ---------- 2. Revenue Trend (single monthly scan -> 4 KPIs) ----------
+    run("_monthly_rev_tmp", f"""
         SELECT
             YEAR(s."invoice_date") AS sales_year,
+            MONTH(s."invoice_date") AS sales_month,
             MONTHNAME(s."invoice_date") AS month_name,
-            ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
+            (SUM(COALESCE(s."invoice_value", 0)) / 10000000.0) AS raw_revenue
         FROM {sales_source} s
         {cust_join}
         {sales_where}
         GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), MONTHNAME(s."invoice_date")
-        ORDER BY revenue DESC
-        LIMIT 1
+        ORDER BY sales_year ASC, sales_month ASC
     """)
-
-    run("lowest_sales_month", f"""
-        SELECT
-            YEAR(s."invoice_date") AS sales_year,
-            MONTHNAME(s."invoice_date") AS month_name,
-            ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-        FROM {sales_source} s
-        {cust_join}
-        {sales_where}
-        GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), MONTHNAME(s."invoice_date")
-        ORDER BY revenue ASC
-        LIMIT 1
-    """)
-
-    run("highest_growth_month", f"""
-        WITH MonthlyRevenue AS (
-            SELECT
-                YEAR(s."invoice_date") AS sales_year,
-                MONTH(s."invoice_date") AS sales_month,
-                MONTHNAME(s."invoice_date") AS month_name,
-                (SUM(COALESCE(s."invoice_value", 0)) / 10000000.0) AS revenue
-            FROM {sales_source} s
-            {cust_join}
-            {sales_where}
-            GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), MONTHNAME(s."invoice_date")
-        ),
-        Growth AS (
-            SELECT
-                sales_year, month_name,
-                ROUND(revenue, 2) AS current_revenue,
-                ROUND(
-                    (revenue - LAG(revenue) OVER(ORDER BY sales_year, sales_month))
-                    / NULLIF(LAG(revenue) OVER(ORDER BY sales_year, sales_month), 0) * 100.0
-                , 2) AS mom_growth_percentage
-            FROM MonthlyRevenue
-        )
-        SELECT * FROM Growth
-        WHERE mom_growth_percentage IS NOT NULL
-        ORDER BY mom_growth_percentage DESC
-        LIMIT 1
-    """)
-
-    run("lowest_growth_month", f"""
-        WITH MonthlyRevenue AS (
-            SELECT
-                YEAR(s."invoice_date") AS sales_year,
-                MONTH(s."invoice_date") AS sales_month,
-                MONTHNAME(s."invoice_date") AS month_name,
-                (SUM(COALESCE(s."invoice_value", 0)) / 10000000.0) AS revenue
-            FROM {sales_source} s
-            {cust_join}
-            {sales_where}
-            GROUP BY YEAR(s."invoice_date"), MONTH(s."invoice_date"), MONTHNAME(s."invoice_date")
-        ),
-        Growth AS (
-            SELECT
-                sales_year, month_name,
-                ROUND(revenue, 2) AS current_revenue,
-                ROUND(
-                    (revenue - LAG(revenue) OVER(ORDER BY sales_year, sales_month))
-                    / NULLIF(LAG(revenue) OVER(ORDER BY sales_year, sales_month), 0) * 100.0
-                , 2) AS mom_growth_percentage
-            FROM MonthlyRevenue
-        )
-        SELECT * FROM Growth
-        WHERE mom_growth_percentage IS NOT NULL
-        ORDER BY mom_growth_percentage ASC
-        LIMIT 1
-    """)
+    _m_rows = kpis.pop("_monthly_rev_tmp", None) or []
+    if _m_rows:
+        _m_sorted = sorted(_m_rows, key=lambda r: float(r.get("raw_revenue") or 0.0), reverse=True)
+        kpis["highest_sales_month"] = [{"sales_year": _m_sorted[0]["sales_year"], "month_name": _m_sorted[0]["month_name"], "revenue": round(float(_m_sorted[0]["raw_revenue"] or 0.0), 2)}]
+        kpis["lowest_sales_month"] = [{"sales_year": _m_sorted[-1]["sales_year"], "month_name": _m_sorted[-1]["month_name"], "revenue": round(float(_m_sorted[-1]["raw_revenue"] or 0.0), 2)}]
+        _growth_rows = []
+        for idx in range(1, len(_m_rows)):
+            prev_r = float(_m_rows[idx - 1]["raw_revenue"] or 0.0)
+            curr_r = float(_m_rows[idx]["raw_revenue"] or 0.0)
+            if prev_r != 0:
+                _growth_rows.append({
+                    "sales_year": _m_rows[idx]["sales_year"],
+                    "month_name": _m_rows[idx]["month_name"],
+                    "current_revenue": round(curr_r, 2),
+                    "mom_growth_percentage": round(((curr_r - prev_r) / prev_r) * 100.0, 2),
+                })
+        if _growth_rows:
+            _g_sorted = sorted(_growth_rows, key=lambda r: r["mom_growth_percentage"], reverse=True)
+            kpis["highest_growth_month"] = [_g_sorted[0]]
+            kpis["lowest_growth_month"] = [_g_sorted[-1]]
+        else:
+            kpis["highest_growth_month"] = []
+            kpis["lowest_growth_month"] = []
+    else:
+        for _mk in ("highest_sales_month", "lowest_sales_month", "highest_growth_month", "lowest_growth_month"):
+            kpis[_mk] = []
 
     # ---------- 3. Product Performance ----------
     if sku_view and cat_view:
-        run("top_category", f"""
+        run("_cat_rev_tmp", f"""
             SELECT
                 cat."REP_CAT" AS category_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
@@ -2394,24 +2351,11 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> ''
             GROUP BY cat."REP_CAT"
             ORDER BY revenue DESC
-            LIMIT 1
         """)
-
-        run("lowest_category", f"""
-            SELECT
-                cat."REP_CAT" AS category_name,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {sales_source} s
-            {cust_join}
-            INNER JOIN "{schema}"."{sku_view}" sk ON TRIM(s."SKU") = TRIM(sk."MATNR")
-            INNER JOIN "{schema}"."{cat_view}" cat ON TRIM(sk."CAT_CODE") = TRIM(cat."CAT_CODE")
-            {sales_where}
-            AND cat."REP_CAT" IS NOT NULL AND TRIM(cat."REP_CAT") <> ''
-            GROUP BY cat."REP_CAT"
-            HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
-            ORDER BY revenue ASC
-            LIMIT 1
-        """)
+        _cat_rows = kpis.pop("_cat_rev_tmp", None) or []
+        kpis["top_category"] = [_cat_rows[0]] if _cat_rows else []
+        _pos_cats = [r for r in _cat_rows if float(r.get("revenue") or 0) > 0]
+        kpis["lowest_category"] = [_pos_cats[-1]] if _pos_cats else []
 
     if sku_view:
         run("top_construction", f"""
@@ -2434,29 +2378,30 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             LIMIT 1
         """)
 
-        run("top_5_products", f"""
-            SELECT
-                COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS product_name,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
-            {cust_join}
-            INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
-            GROUP BY COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
-            ORDER BY revenue DESC
-            LIMIT 5
+        run("_prod_tb_tmp", f"""
+            WITH prod_agg AS (
+                SELECT
+                    COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS product_name,
+                    ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
+                FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
+                {cust_join}
+                INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
+                GROUP BY COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
+            ),
+            ranked AS (
+                SELECT
+                    product_name, revenue,
+                    ROW_NUMBER() OVER (ORDER BY revenue DESC) AS top_rn,
+                    ROW_NUMBER() OVER (ORDER BY revenue ASC) AS bot_rn
+                FROM prod_agg
+            )
+            SELECT product_name, revenue, top_rn, bot_rn
+            FROM ranked
+            WHERE top_rn <= 5 OR bot_rn <= 5
         """)
-
-        run("bottom_5_products", f"""
-            SELECT
-                COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU")) AS product_name,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {_agg(sales_source, ('dealer_code', 'SKU'))} s
-            {cust_join}
-            INNER JOIN {_sku_dim(('MAKTX', 'PROD_TITLE'))} sk ON sk.MATNR_T = TRIM(s."SKU")
-            GROUP BY COALESCE(NULLIF(TRIM(sk."MAKTX"), ''), NULLIF(TRIM(sk."PROD_TITLE"), ''), TRIM(s."SKU"))
-            ORDER BY revenue ASC
-            LIMIT 5
-        """)
+        _ptb = kpis.pop("_prod_tb_tmp", None) or []
+        kpis["top_5_products"] = [{"product_name": r["product_name"], "revenue": r["revenue"]} for r in sorted([x for x in _ptb if int(x.get("top_rn") or 99) <= 5], key=lambda x: int(x["top_rn"]))]
+        kpis["bottom_5_products"] = [{"product_name": r["product_name"], "revenue": r["revenue"]} for r in sorted([x for x in _ptb if int(x.get("bot_rn") or 99) <= 5], key=lambda x: int(x["bot_rn"]))]
 
         # Top 5 SKUs by Top 5 Categories (Last 30 Days)
         if cat_view:
@@ -2604,34 +2549,16 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             ORDER BY revenue_cr DESC
         """)
 
-        # 7. Top Account Group
-        run("top_account_group", f"""
-            SELECT
-                CASE 
-                    WHEN TRIM(cm."KTOKD") = 'Z001' OR UPPER(TRIM(cm."CH_TYPE")) = 'DL' THEN 'Dealers / Trade Network (Z001)'
-                    WHEN TRIM(cm."KTOKD") = 'Z004' OR UPPER(TRIM(cm."CH_TYPE")) = 'IN' THEN 'Institutional Customers (Z004)'
-                    WHEN TRIM(cm."KTOKD") = 'Z009' OR UPPER(TRIM(cm."CH_TYPE")) = 'FL' THEN 'Fleet Customers (Z009)'
-                    WHEN TRIM(cm."KTOKD") = 'Z015' THEN 'Traders & Retailers (Z015)'
-                    WHEN TRIM(cm."KTOKD") = 'Z006' OR UPPER(TRIM(cm."CH_TYPE")) = 'GT' THEN 'Government & PSU (Z006)'
-                    ELSE CONCAT('Account Group ', COALESCE(NULLIF(TRIM(cm."KTOKD"), ''), 'Unassigned'))
-                END AS top_account_group,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) * 100.0 / NULLIF({total_sales_value}, 0), 2) AS contribution_percentage
-            FROM {sales_source} s
-            {cust_join}
-            {sales_where}
-            GROUP BY 
-                CASE 
-                    WHEN TRIM(cm."KTOKD") = 'Z001' OR UPPER(TRIM(cm."CH_TYPE")) = 'DL' THEN 'Dealers / Trade Network (Z001)'
-                    WHEN TRIM(cm."KTOKD") = 'Z004' OR UPPER(TRIM(cm."CH_TYPE")) = 'IN' THEN 'Institutional Customers (Z004)'
-                    WHEN TRIM(cm."KTOKD") = 'Z009' OR UPPER(TRIM(cm."CH_TYPE")) = 'FL' THEN 'Fleet Customers (Z009)'
-                    WHEN TRIM(cm."KTOKD") = 'Z015' THEN 'Traders & Retailers (Z015)'
-                    WHEN TRIM(cm."KTOKD") = 'Z006' OR UPPER(TRIM(cm."CH_TYPE")) = 'GT' THEN 'Government & PSU (Z006)'
-                    ELSE CONCAT('Account Group ', COALESCE(NULLIF(TRIM(cm."KTOKD"), ''), 'Unassigned'))
-                END
-            ORDER BY revenue DESC
-            LIMIT 1
-        """)
+        # 7. Top Account Group (derived directly from account_group_distribution — 0 extra HANA scan)
+        _agd = kpis.get("account_group_distribution") or []
+        if _agd:
+            kpis["top_account_group"] = [{
+                "top_account_group": _agd[0].get("account_group_name"),
+                "revenue": _agd[0].get("revenue_cr"),
+                "contribution_percentage": _agd[0].get("contribution_percentage"),
+            }]
+        else:
+            kpis["top_account_group"] = []
 
         # 8. Customer Concentration Risk
         run("customer_concentration", f"""
@@ -2787,58 +2714,30 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             LIMIT 5
         """)
 
-        run("zero_billing_30d_accounts", f"""
-            WITH cust_billing AS (
+        run("_zero_combined_tmp", f"""
+            WITH cust_stats AS (
                 SELECT 
                     s."dealer_code",
                     SUM(CASE WHEN s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}' THEN COALESCE(s."invoice_value", 0) ELSE 0 END) AS curr_rev,
-                    SUM(COALESCE(s."invoice_value", 0)) AS total_historical_rev
+                    SUM(COALESCE(s."invoice_value", 0)) AS total_rev,
+                    SUM(CASE WHEN s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}' THEN COALESCE(s."Tyre_Quantity", 0) ELSE 0 END) AS curr_units,
+                    SUM(COALESCE(s."Tyre_Quantity", 0)) AS total_units
                 FROM {sales_source} s
                 {sales_where}
                 GROUP BY s."dealer_code"
-                HAVING SUM(CASE WHEN s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}' THEN COALESCE(s."invoice_value", 0) ELSE 0 END) = 0
-                   AND SUM(COALESCE(s."invoice_value", 0)) >= 200000
             )
             SELECT 
-                COUNT(*) AS high_risk_inactive_accounts_2lakh_plus,
-                COUNT(*) AS total_zero_billing_accounts
-            FROM (
-                SELECT 
-                    cb."dealer_code" AS customer_code,
-                    COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), cb."dealer_code") AS customer_name,
-                    ROUND(cb.total_historical_rev / 100000.0, 2) AS historical_sales_lakhs,
-                    cb.curr_rev AS recent_30d_sales
-                FROM cust_billing cb
-                LEFT JOIN {_cust_all} cm ON LTRIM(cb."dealer_code", '0') = cm.KL
-                WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-            )
+                SUM(CASE WHEN cs.curr_rev = 0 AND cs.total_rev >= 200000 THEN 1 ELSE 0 END) AS high_risk_inactive_accounts_2lakh_plus,
+                SUM(CASE WHEN cs.curr_units = 0 AND cs.total_units > 0 THEN 1 ELSE 0 END) AS zero_unit_active_counters
+            FROM cust_stats cs
+            LEFT JOIN {_cust_all} cm ON LTRIM(cs."dealer_code", '0') = cm.KL
+            WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
         """)
-
-        run("zero_units_30d_accounts", f"""
-            WITH cust_units AS (
-                SELECT 
-                    s."dealer_code",
-                    SUM(CASE WHEN s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}' THEN COALESCE(s."Tyre_Quantity", 0) ELSE 0 END) AS recent_30_days_units_sold,
-                    SUM(COALESCE(s."Tyre_Quantity", 0)) AS total_historical_units
-                FROM {sales_source} s
-                {sales_where}
-                GROUP BY s."dealer_code"
-                HAVING SUM(CASE WHEN s."invoice_date" BETWEEN '{dt_30d_str}' AND '{max_dt_str}' THEN COALESCE(s."Tyre_Quantity", 0) ELSE 0 END) = 0
-                   AND SUM(COALESCE(s."Tyre_Quantity", 0)) > 0
-            )
-            SELECT 
-                COUNT(*) AS zero_unit_active_counters
-            FROM (
-                SELECT 
-                    cu."dealer_code" AS customer_code,
-                    COALESCE(NULLIF(TRIM(cm."NAME1"), ''), NULLIF(TRIM(cm."BNAME"), ''), cu."dealer_code") AS customer_name,
-                    cu.total_historical_units AS historical_total_units_sold,
-                    cu.recent_30_days_units_sold
-                FROM cust_units cu
-                LEFT JOIN {_cust_all} cm ON LTRIM(cu."dealer_code", '0') = cm.KL
-                WHERE (cm."KLABC" IS NULL OR cm."KLABC" <> 'X')
-            )
-        """)
+        _zc = (kpis.pop("_zero_combined_tmp", None) or [{}])[0]
+        _hr_cnt = int(_zc.get("high_risk_inactive_accounts_2lakh_plus") or 0)
+        _zu_cnt = int(_zc.get("zero_unit_active_counters") or 0)
+        kpis["zero_billing_30d_accounts"] = [{"high_risk_inactive_accounts_2lakh_plus": _hr_cnt, "total_zero_billing_accounts": _hr_cnt}]
+        kpis["zero_units_30d_accounts"] = [{"zero_unit_active_counters": _zu_cnt}]
 
     # ---------- 5. Geography ----------
     if cust_view and (terr_view or reg_view or zone_view):
@@ -2877,7 +2776,7 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             LIMIT 1
         """)
 
-        run("top_territory", f"""
+        run("_terr_fy_tmp", f"""
             SELECT
                 tm."NAME" AS territory_name,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
@@ -2888,71 +2787,36 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
             AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
             GROUP BY tm."NAME"
             ORDER BY revenue DESC
-            LIMIT 1
         """)
-
-        run("lowest_territory", f"""
-            SELECT
-                tm."NAME" AS territory_name,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue
-            FROM {sales_source} s
-            {cust_join}
-            {terr_join}
-            {sales_where}
-            AND tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
-            GROUP BY tm."NAME"
-            ORDER BY revenue ASC
-            LIMIT 1
-        """)
+        _tfy = kpis.pop("_terr_fy_tmp", None) or []
+        kpis["top_territory"] = [_tfy[0]] if _tfy else []
+        kpis["lowest_territory"] = [_tfy[-1]] if _tfy else []
 
         # ---------- Last 30 Days Geography Performance ----------
-        run("top_5_territories_30d", f"""
-            SELECT
-                tm."NAME" AS territory_name,
-                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr
-            FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
-            {cust_join}
-            {terr_join}
-            WHERE tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
-            GROUP BY tm."NAME"
-            ORDER BY revenue_cr DESC
-            LIMIT 5
-        """)
-
-        run("worst_5_territories_30d", f"""
+        run("_terr_30d_tmp", f"""
             SELECT
                 tm."NAME" AS territory_name,
                 SUM(COALESCE(s."invoice_value", 0)) AS revenue_raw,
+                ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr_2,
                 ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 4) AS revenue_cr
             FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
             {cust_join}
             {terr_join}
             WHERE tm."NAME" IS NOT NULL AND TRIM(tm."NAME") <> ''
             GROUP BY tm."NAME"
-            HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
-            ORDER BY SUM(COALESCE(s."invoice_value", 0)) ASC
-            LIMIT 5
+            ORDER BY revenue_raw DESC
         """)
+        _t30 = kpis.pop("_terr_30d_tmp", None) or []
+        kpis["top_5_territories_30d"] = [{"territory_name": r["territory_name"], "revenue_cr": r["revenue_cr_2"]} for r in _t30[:5]]
+        _t30_pos = [r for r in _t30 if float(r.get("revenue_raw") or 0) > 0]
+        kpis["worst_5_territories_30d"] = [{"territory_name": r["territory_name"], "revenue_raw": r["revenue_raw"], "revenue_cr": r["revenue_cr"]} for r in reversed(_t30_pos[-5:])]
 
         if reg_view:
-            run("top_5_regions_30d", f"""
-                SELECT
-                    rm."region_name" AS region_name,
-                    ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr
-                FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
-                {cust_join}
-                {terr_join}
-                {reg_join}
-                WHERE rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
-                GROUP BY rm."region_name"
-                ORDER BY revenue_cr DESC
-                LIMIT 5
-            """)
-
-            run("worst_5_regions_30d", f"""
+            run("_reg_30d_tmp", f"""
                 SELECT
                     rm."region_name" AS region_name,
                     SUM(COALESCE(s."invoice_value", 0)) AS revenue_raw,
+                    ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 2) AS revenue_cr_2,
                     ROUND(SUM(COALESCE(s."invoice_value", 0)) / 10000000.0, 4) AS revenue_cr
                 FROM {_agg(sales_source_30d, ('dealer_code',), _w30)} s
                 {cust_join}
@@ -2960,10 +2824,12 @@ def _compute_core_kpis_hana(hana_conn, sap_schema: str, view_names: list) -> dic
                 {reg_join}
                 WHERE rm."region_name" IS NOT NULL AND TRIM(rm."region_name") <> ''
                 GROUP BY rm."region_name"
-                HAVING SUM(COALESCE(s."invoice_value", 0)) > 0
-                ORDER BY SUM(COALESCE(s."invoice_value", 0)) ASC
-                LIMIT 5
+                ORDER BY revenue_raw DESC
             """)
+            _r30 = kpis.pop("_reg_30d_tmp", None) or []
+            kpis["top_5_regions_30d"] = [{"region_name": r["region_name"], "revenue_cr": r["revenue_cr_2"]} for r in _r30[:5]]
+            _r30_pos = [r for r in _r30 if float(r.get("revenue_raw") or 0) > 0]
+            kpis["worst_5_regions_30d"] = [{"region_name": r["region_name"], "revenue_raw": r["revenue_raw"], "revenue_cr": r["revenue_cr"]} for r in reversed(_r30_pos[-5:])]
 
     # ---------- 6. Distribution Channels ----------
     # Query distribution_channel directly from sales view across all channels:
