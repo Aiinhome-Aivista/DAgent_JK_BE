@@ -407,7 +407,8 @@ def calculate_sales_revenue_hana(cursor, schema, level='zone', zone=None, region
         from helper.sap_connection import get_rolling_sales_boundary
         from helper.sales_filter_helper import list_rep_months
 
-        end_year_date = rep_e or _dt.now().strftime("%Y-%m-%d")
+        today_str = _dt.now().strftime("%Y-%m-%d")
+        end_year_date = min(rep_e, today_str) if rep_e else today_str
         rep_months = list_rep_months(cursor, schema, start_year_date, end_year_date)
         if not rep_months:
             rep_months = [(start_year_date[:7].replace("-", ""), start_year_date, end_year_date, curr_year)]
