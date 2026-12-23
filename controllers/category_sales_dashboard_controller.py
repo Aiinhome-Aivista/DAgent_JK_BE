@@ -191,7 +191,7 @@ def get_cached_category_sales(mysql_conn, session_id, zone=None, region=None, ye
             FROM `dashboard_category_sales`
             WHERE session_id = %s AND zone_code = %s AND region_code = %s AND year_val = %s AND month_val = %s
               AND category_name NOT IN ('0', '', 'Z')
-              AND total_sales_cr > 0
+              AND (total_sales_cr > 0 OR total_tyre_quantity > 0)
             ORDER BY total_sales_cr DESC
         """, (str(session_id).strip(), z_code, r_code, y_code, m_code))
         rows = cur.fetchall()
@@ -713,7 +713,7 @@ def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
             batch = []
             for (m_str, cat_name), (raw_ndp, qty_val) in monthly_agg.items():
                 cr = round(raw_ndp / 10000000.0, 2)
-                if cr <= 0:
+                if cr <= 0 and qty_val <= 0:
                     continue
                 rm_s = rep_m_for_month.get(m_str, "")
                 t_raw = tgt_map.get((rm_s, cat_name.upper()), 0.0)
@@ -722,7 +722,7 @@ def bulk_sync_category_sales(mysql_conn, session_id: str, user_id=None):
 
             for cat_name, (raw_ndp, qty_val) in ytd_agg.items():
                 cr = round(raw_ndp / 10000000.0, 2)
-                if cr <= 0:
+                if cr <= 0 and qty_val <= 0:
                     continue
                 t_raw = tgt_ytd_map.get(cat_name.upper(), 0.0)
                 ach = round((raw_ndp / t_raw) * 100.0, 2) if t_raw > 0 else 0.0
