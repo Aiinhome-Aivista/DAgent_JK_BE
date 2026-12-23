@@ -253,7 +253,7 @@ def save_category_sales_to_table(mysql_conn, session_id, zone, data_list, region
                 cr = float(item.get("total_sales_cr") or item.get("valCr") or item.get("sales_value") or 0.0)
                 qty = float(item.get("total_tyre_quantity") or item.get("tyre_quantity") or 0.0)
                 v_ach = float(item.get("val_ach_pct") or 0.0)
-                if cr <= 0:
+                if cr <= 0 and qty <= 0:
                     continue
                 if cname and cname not in ('0', '', 'Z'):
                     batch.append((str(session_id).strip(), z_code, r_code, y_code, m_code, cname, cr, qty, v_ach, ist_now, ist_now))
