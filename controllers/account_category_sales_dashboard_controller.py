@@ -238,12 +238,12 @@ def calculate_account_category_sales_hana(cursor, schema, zone=None, region=None
         get_common_customer_filter,
         list_rep_months,
     )
-    det_year, _, max_dt = detect_sales_dates(cursor, schema)
+    det_year, _, _ = detect_sales_dates(cursor, schema)
     curr_year = det_year or datetime.now().year
     rep_s, rep_e = get_rep_year_bounds(cursor, schema, curr_year)
     start_year_date = rep_s or f"{curr_year}-01-01"
-    today_or_max = max_dt.strftime("%Y-%m-%d") if hasattr(max_dt, "strftime") else (str(max_dt)[:10] if max_dt else _dt.now().strftime("%Y-%m-%d"))
-    end_year_date = min(rep_e, today_or_max) if rep_e else today_or_max
+    today_str = _dt.now().strftime("%Y-%m-%d")
+    end_year_date = min(rep_e, today_str) if rep_e else today_str
     boundary_date = get_rolling_sales_boundary(cursor, schema)
 
     hist_filter = get_common_sales_where_clause("s", include_land1=True)
