@@ -444,25 +444,32 @@ def get_category_sales_controller(get_db_connection):
 
     try:
         # 1. Check MySQL table `dashboard_category_sales` first if not force_refresh
+        from helper.sales_filter_helper import get_current_fy_label
+        _req_yr_s = str(year or "").strip()
+        _cur_fy_num = datetime.now().year if datetime.now().month >= 4 else datetime.now().year - 1
+        def _fmt_fy_label(base_label: str) -> str:
+            if _req_yr_s.isdigit() and int(_req_yr_s) < _cur_fy_num:
+                _y = int(_req_yr_s)
+                return f"FY {_y}-{str(_y + 1)[-2:]}"
+            return base_label
+
         if not force_refresh:
             cached = get_cached_category_sales(mysql_conn, effective_session, zone=zone, region=region, year=year, month=month)
             if cached and cached.get("data"):
-                from helper.sales_filter_helper import get_current_fy_label
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_category_sales",
-                    "fy_label": get_current_fy_label(),
+                    "fy_label": _fmt_fy_label(get_current_fy_label()),
                     "data": cached["data"],
                     "_cached": True,
                     "_last_synced_at": cached.get("_last_synced_at")
                 }), 200
 
         # 2. Compute dynamically using self-contained query function
-        from helper.sales_filter_helper import get_current_fy_label
-        fy_label = get_current_fy_label()
+        fy_label = _fmt_fy_label(get_current_fy_label())
         if is_hana:
             cursor = hana_conn.cursor()
-            fy_label = get_current_fy_label(cursor, schema)
+            fy_label = _fmt_fy_label(get_current_fy_label(cursor, schema))
             results = calculate_category_sales_hana(cursor, schema, zone=zone, year=year, region=region, month=month)
             if results:
                 try:

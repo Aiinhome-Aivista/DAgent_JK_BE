@@ -739,6 +739,8 @@ def get_sales_revenue_data_controller(get_db_connection):
 
     try:
         from helper.dashboard_cache_service import get_cached_component_data, set_cached_component_data
+        from helper.sales_filter_helper import get_current_fy_label
+        _sr_fy_label = get_current_fy_label()
 
         # 1. Check cache first
         if not force_refresh:
@@ -757,6 +759,7 @@ def get_sales_revenue_data_controller(get_db_connection):
                 return jsonify({
                     "status": "success",
                     "source": "dashboard_cached_metrics",
+                    "fy_label": _sr_fy_label,
                     "level": eff_level,
                     "data": data_to_ret,
                     "_cached": True,
@@ -778,6 +781,7 @@ def get_sales_revenue_data_controller(get_db_connection):
                         return jsonify({
                             "status": "success",
                             "source": "dashboard_cached_metrics_derived",
+                            "fy_label": _sr_fy_label,
                             "level": "zone",
                             "data": filtered_zone_data,
                             "_cached": True,
@@ -798,6 +802,7 @@ def get_sales_revenue_data_controller(get_db_connection):
                         return jsonify({
                             "status": "success",
                             "source": "dashboard_cached_metrics_derived",
+                            "fy_label": _sr_fy_label,
                             "level": "region",
                             "data": filtered_reg_data,
                             "_cached": True,
@@ -821,6 +826,7 @@ def get_sales_revenue_data_controller(get_db_connection):
                     return jsonify({
                         "status": "success",
                         "source": "sales_revenue_plan_vs_sale",
+                        "fy_label": _sr_fy_label,
                         "level": "zone",
                         "data": data_to_ret,
                         "_cached": True,
@@ -878,6 +884,7 @@ def get_sales_revenue_data_controller(get_db_connection):
         return jsonify({
             "status": "success",
             "source": "live_query",
+            "fy_label": _sr_fy_label,
             "level": eff_level,
             "data": results or []
         }), 200
@@ -890,6 +897,7 @@ def get_sales_revenue_data_controller(get_db_connection):
             return jsonify({
                 "status": "success",
                 "source": "sales_revenue_plan_vs_sale",
+                "fy_label": get_current_fy_label(),
                 "level": eff_level,
                 "data": cached["data"],
                 "_cached": True,
