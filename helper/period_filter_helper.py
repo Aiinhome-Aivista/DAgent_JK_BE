@@ -226,12 +226,7 @@ def parse_period_args(
         ym_str = f"{cur_yr}{m_num:02d}"
         prev_ym_str = f"{cur_yr - 1}{m_num:02d}"
         last_d = calendar.monthrange(cur_yr, m_num)[1]
-        active_d = cur_d if m_num == cur_mo else last_d
-        if m_num == now.month and cur_yr == now.year:
-            yest = now - timedelta(days=1)
-            if yest.month == m_num:
-                active_d = min(active_d, yest.day)
-        active_d = min(active_d, last_d)
+        active_d = min(cur_d if m_num == cur_mo else last_d, last_d)
 
         rep_curr_s, rep_curr_e = get_rep_month_bounds(hana_cursor, schema, ym_str)
         rep_prev_s, rep_prev_e = get_rep_month_bounds(hana_cursor, schema, prev_ym_str)
