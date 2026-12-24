@@ -3523,14 +3523,20 @@ ORDER BY yr DESC"""
                                 # Compare ongoing FY YTD against same period in previous FY
                                 try:
                                     if not is_filtered:
+                                        from helper.sales_filter_helper import prime_cancel_columns, get_cancelled_not_exists
+                                        prime_cancel_columns(cursor, user_db)
+                                        _sp_common = _default_metrics_common_where("s")
+                                        _sp_cancel = get_cancelled_not_exists(user_db, "s")
+                                        _sp_cust = _hana_active_dealer_in(user_db, "s")
                                         _same_period_sql = f"""
                                             SELECT SUM(COALESCE(s."ndp_value", 0))
                                             FROM "{user_db}"."ZPVF_SD_SalesHistory_01_TR" s
                                             INNER JOIN "{user_db}"."ZITR_DayAttribute_01_TR" da ON s."invoice_date" = da."Date_"
                                             WHERE CAST(da."FIN_YEAR" AS INT) = {prev_year_num}
                                               AND s."invoice_date" <= ADD_YEARS((SELECT MAX("invoice_date") FROM "{user_db}"."ZPVF_SD_CurrentSales_01_TR"), -1)
-                                              AND s."distribution_channel" IN ('10', '50') AND s."SPART" IN ('10', '20')
-                                              AND COALESCE(s."indicator_cancel", '') <> 'X'
+                                              AND {_sp_common}
+                                              AND {_sp_cancel}
+                                              {_sp_cust}
                                         """
                                         cursor.execute(_same_period_sql)
                                         _sp_row = cursor.fetchone()
